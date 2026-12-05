@@ -78,5 +78,20 @@ describe.skipIf(!enabled)('the built app\'s own agent', () => {
     const rules = await fetch(`${url}/api/blocker/list?id=${encodeURIComponent(first)}`, { headers: { cookie } })
     expect(rules.status).toBe(200)
     expect((await rules.json() as unknown[]).length).toBeGreaterThan(0)
+
+    // Dia AI chat and custom Skills endpoints also work inside the compiled app bundle.
+    const aiRes = await fetch(`${url}/api/ai/chat`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'summarize',
+        contexts: [{ tabId: 't1', title: 'Browser Test', url: 'https://example.com', text: 'Browser runs native AppKit views with WebKit tabs and built-in Dia AI summaries.' }],
+        config: { provider: 'local', model: 'extractive', apiKey: '', baseUrl: '' },
+      }),
+    })
+    expect(aiRes.status).toBe(200)
+    const aiBody = await aiRes.json() as { reply: string, provider: string }
+    expect(aiBody.provider).toBe('local')
+    expect(aiBody.reply).toContain('Browser Test')
   }, 30_000)
 })
