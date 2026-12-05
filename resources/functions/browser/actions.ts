@@ -8,9 +8,15 @@ import type { Candidate } from './rank'
 export interface BrowserAction { command: string, title: string, keywords: string, symbol: string, needsTab?: boolean }
 
 export const ACTIONS: BrowserAction[] = [
+  { command: 'ask-ai', title: 'Ask AI About Page', keywords: 'dia chat summarize explain assistant sparkles', symbol: 'sparkles' },
   { command: 'copy-url', title: 'Copy URL', keywords: 'link address share', symbol: 'link', needsTab: true },
   { command: 'pin-tab', title: 'Pin or Unpin Tab', keywords: 'keep', symbol: 'pin', needsTab: true },
+  { command: 'duplicate-tab', title: 'Duplicate Tab', keywords: 'clone copy tab', symbol: 'plus.square.on.square', needsTab: true },
+  { command: 'mute-tab', title: 'Mute or Unmute Tab', keywords: 'audio sound silence speaker', symbol: 'speaker.slash', needsTab: true },
+  { command: 'reader-mode', title: 'Toggle Reader Mode', keywords: 'read article clean focus typography', symbol: 'doc.plaintext', needsTab: true },
   { command: 'split-view', title: 'Add Split View', keywords: 'side by side panes', symbol: 'rectangle.split.2x1' },
+  { command: 'swap-split', title: 'Swap Split Panes', keywords: 'flip reorder side by side', symbol: 'arrow.left.arrow.right', needsTab: true },
+  { command: 'tidy-today', title: 'Tidy Today Tabs', keywords: 'organize sort group cluster arc max', symbol: 'sparkles' },
   { command: 'new-space', title: 'New Space', keywords: 'create workspace', symbol: 'plus.square.on.square' },
   { command: 'library', title: 'Open Library', keywords: 'archive closed tabs history', symbol: 'books.vertical' },
   { command: 'downloads', title: 'Show Downloads', keywords: 'files', symbol: 'arrow.down.circle' },
@@ -18,6 +24,7 @@ export const ACTIONS: BrowserAction[] = [
   { command: 'toggle-sidebar', title: 'Toggle Sidebar', keywords: 'hide show compact', symbol: 'sidebar.left' },
   { command: 'reopen-closed', title: 'Reopen Closed Tab', keywords: 'undo restore', symbol: 'arrow.uturn.backward' },
   { command: 'find', title: 'Find on Page', keywords: 'search text', symbol: 'text.magnifyingglass', needsTab: true },
+  { command: 'save-pdf', title: 'Save Page as PDF', keywords: 'export document pdf download', symbol: 'doc.richtext', needsTab: true },
   { command: 'print', title: 'Print Page', keywords: 'pdf paper', symbol: 'printer', needsTab: true },
   { command: 'view-source', title: 'View Source', keywords: 'html code developer', symbol: 'chevron.left.forwardslash.chevron.right', needsTab: true },
   { command: 'new-window', title: 'New Window', keywords: 'window', symbol: 'macwindow' },

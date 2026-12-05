@@ -9,10 +9,11 @@ export interface Menu { label: string, items: MenuItem[] }
 
 export type Command =
   | 'new-tab' | 'new-window' | 'new-private-window' | 'little-arc' | 'reopen-closed' | 'close-tab' | 'open-location'
-  | 'copy-url' | 'print' | 'pin-tab' | 'split-view' | 'toggle-sidebar' | 'find' | 'find-next' | 'find-previous'
+  | 'copy-url' | 'print' | 'save-pdf' | 'pin-tab' | 'duplicate-tab' | 'mute-tab' | 'split-view' | 'swap-split'
+  | 'toggle-sidebar' | 'ask-ai' | 'reader-mode' | 'find' | 'find-next' | 'find-previous'
   | 'reload' | 'hard-reload' | 'back' | 'forward' | 'zoom-in' | 'zoom-out' | 'zoom-reset'
   | 'next-tab' | 'previous-tab' | 'next-space' | 'previous-space' | 'new-space' | 'library' | 'downloads'
-  | 'clear-today' | 'view-source' | `space-${number}` | `favorite-${number}`
+  | 'tidy-today' | 'clear-today' | 'view-source' | `space-${number}` | `favorite-${number}`
 
 const SEP: MenuItem = { separator: true }
 const numbered = (prefix: 'space' | 'favorite', label: string, modifier: string): MenuItem[] =>
@@ -32,6 +33,7 @@ export function browserMenus(): Menu[] {
       { id: 'close-tab', label: 'Close Tab', shortcut: 'cmd+w' },
       SEP,
       { id: 'copy-url', label: 'Copy URL', shortcut: 'cmd+shift+c' },
+      { id: 'save-pdf', label: 'Save Page as PDF', shortcut: 'cmd+shift+p' },
       { id: 'print', label: 'Print…', shortcut: 'cmd+p' },
     ] },
     { label: 'Find', items: [
@@ -41,7 +43,10 @@ export function browserMenus(): Menu[] {
     ] },
     { label: 'View', items: [
       { id: 'toggle-sidebar', label: 'Toggle Sidebar', shortcut: 'cmd+s' },
+      { id: 'ask-ai', label: 'Ask AI…', shortcut: 'cmd+e' },
+      { id: 'reader-mode', label: 'Toggle Reader Mode', shortcut: 'cmd+alt+r' },
       { id: 'split-view', label: 'Add Split View', shortcut: 'cmd+shift+=' },
+      { id: 'swap-split', label: 'Swap Split Panes', shortcut: 'cmd+alt+s' },
       SEP,
       { id: 'reload', label: 'Reload Page', shortcut: 'cmd+r' },
       { id: 'hard-reload', label: 'Reload Ignoring Cache', shortcut: 'cmd+shift+r' },
@@ -58,11 +63,14 @@ export function browserMenus(): Menu[] {
       { id: 'forward', label: 'Forward', shortcut: 'cmd+]' },
       SEP,
       { id: 'pin-tab', label: 'Pin Tab', shortcut: 'cmd+d' },
+      { id: 'duplicate-tab', label: 'Duplicate Tab', shortcut: 'cmd+shift+d' },
+      { id: 'mute-tab', label: 'Mute / Unmute Tab', shortcut: 'cmd+alt+m' },
       { id: 'next-tab', label: 'Next Tab', shortcut: 'ctrl+tab' },
       { id: 'previous-tab', label: 'Previous Tab', shortcut: 'ctrl+shift+tab' },
       SEP,
       ...numbered('favorite', 'Favorite', 'cmd'),
       SEP,
+      { id: 'tidy-today', label: 'Tidy Today Tabs', shortcut: 'cmd+alt+t' },
       { id: 'clear-today', label: 'Clear Today', shortcut: 'cmd+shift+k' },
     ] },
     { label: 'Spaces', items: [

@@ -6,13 +6,14 @@
  */
 
 import type { BrowserState, Item } from './sidebar'
-import { addFavorite, createFolder, createSpace, deleteSpace, leaveSplit, moveItem, pinTab, resetTab, splitOf, splitTabs, switchSpace, ungroupFolder, unpinTab, updateSpace } from './sidebar'
+import { addFavorite, createFolder, createSpace, deleteSpace, duplicateTab, leaveSplit, moveItem, moveTabToSpace, pinTab, resetTab, splitOf, splitTabs, swapSplitPanes, switchSpace, ungroupFolder, unpinTab, updateSpace } from './sidebar'
 import { nextPreset, THEME_PRESETS, themeFromColors } from './theme'
 
 export interface MenuEntry { id?: string, title?: string, icon?: string, separator?: boolean, disabled?: boolean }
 
 export type RowAction =
-  | 'split' | 'leave-split' | 'separate' | 'pin' | 'unpin' | 'favorite' | 'unfavorite'
+  | 'split' | 'leave-split' | 'swap-split' | 'separate' | 'pin' | 'unpin' | 'favorite' | 'unfavorite'
+  | 'duplicate' | 'mute' | 'ask-ai' | 'save-pdf' | `move-space:${string}`
   | 'copy-link' | 'reset' | 'rename' | 'new-folder' | 'ungroup' | 'close'
 
 const SEP: MenuEntry = { separator: true }
@@ -29,6 +30,7 @@ export function rowMenu(state: BrowserState, item: Item, shownId: string | null)
   }
   if (item.kind === 'split') {
     return [
+      { id: 'swap-split', title: 'Swap Panes', icon: 'arrow.left.arrow.right' },
       { id: 'separate', title: 'Separate Tabs', icon: 'rectangle.split.2x1.slash' },
       ...(item.section === 'today' ? [{ id: 'pin', title: 'Pin Split View', icon: 'pin' }] : [{ id: 'unpin', title: 'Unpin Split View', icon: 'pin.slash' }]),
     ]
@@ -39,7 +41,10 @@ export function rowMenu(state: BrowserState, item: Item, shownId: string | null)
     && !(inSplit && splitOf(state, shown.id)?.split.id === inSplit.split.id)
   const entries: MenuEntry[] = []
   if (canPair) entries.push({ id: 'split', title: 'Open in Split View', icon: 'rectangle.split.2x1' })
-  if (inSplit) entries.push({ id: 'leave-split', title: 'Remove from Split View', icon: 'rectangle' })
+  if (inSplit) {
+    entries.push({ id: 'swap-split', title: 'Swap Split Panes', icon: 'arrow.left.arrow.right' })
+    entries.push({ id: 'leave-split', title: 'Remove from Split View', icon: 'rectangle' })
+  }
   if (entries.length) entries.push(SEP)
   if (item.section === 'favorites') entries.push({ id: 'unfavorite', title: 'Remove from Favorites', icon: 'star.slash' })
   else {
@@ -47,20 +52,42 @@ export function rowMenu(state: BrowserState, item: Item, shownId: string | null)
     entries.push({ id: 'favorite', title: 'Add to Favorites', icon: 'star' })
   }
   if (item.section === 'pinned') entries.push({ id: 'new-folder', title: 'New Folder', icon: 'folder.badge.plus' })
+  entries.push(
+    SEP,
+    { id: 'duplicate', title: 'Duplicate Tab', icon: 'plus.square.on.square', disabled: !item.url },
+    { id: 'mute', title: 'Mute / Unmute Tab', icon: 'speaker.slash' },
+    { id: 'ask-ai', title: 'Ask AI About Tab', icon: 'sparkles', disabled: !item.url },
+  )
+  const otherSpaces = item.section !== 'favorites' ? state.spaces.filter(space => space.id !== item.space) : []
+  if (otherSpaces.length) {
+    entries.push(SEP, ...otherSpaces.map(space => ({ id: `move-space:${space.id}`, title: `Move to ${space.name}`, icon: 'arrow.right.square' })))
+  }
   entries.push(SEP, { id: 'copy-link', title: 'Copy Link', icon: 'link', disabled: !item.url }, { id: 'rename', title: 'Rename…', icon: 'pencil' })
   if (item.savedUrl && item.url !== item.savedUrl) entries.push({ id: 'reset', title: 'Back to Pinned Address', icon: 'arrow.uturn.backward' })
   entries.push(SEP, { id: 'close', title: item.section === 'today' ? 'Close Tab' : 'Unload Tab', icon: 'xmark' })
   return entries
 }
 
-export type RowEffect = { kind: 'copy', text: string } | { kind: 'rename', id: string } | { kind: 'close', id: string } | null
+export type RowEffect =
+  | { kind: 'copy', text: string }
+  | { kind: 'rename', id: string }
+  | { kind: 'close', id: string }
+  | { kind: 'mute', id: string }
+  | { kind: 'ask-ai', id: string }
+  | { kind: 'save-pdf', id: string }
+  | null
 
 /** A chosen menu entry applied: the new state, and anything only the window can do. */
 export function runRowAction(state: BrowserState, item: Item, action: string, shownId: string | null): { state: BrowserState, effect: RowEffect } {
   const same = (effect: RowEffect) => ({ state, effect })
+  if (action.startsWith('move-space:')) return { state: moveTabToSpace(state, item.id, action.slice(11)), effect: null }
   switch (action as RowAction) {
     case 'split': return shownId ? { state: splitTabs(state, shownId, item.id).state, effect: null } : same(null)
     case 'leave-split': return { state: leaveSplit(state, item.id), effect: null }
+    case 'swap-split': {
+      const targetId = item.kind === 'split' ? Object.values(state.items).find(pane => pane.parent === item.id)?.id : item.id
+      return targetId ? { state: swapSplitPanes(state, targetId), effect: null } : same(null)
+    }
     case 'separate': {
       // Each pane after the first moves out below the split, last first; when one is
       // left the split becomes that tab, so they end up in their old order.
@@ -75,6 +102,10 @@ export function runRowAction(state: BrowserState, item: Item, action: string, sh
     case 'favorite': return { state: addFavorite(state, item.id), effect: null }
     // Out of Favorites lands at the top of Today, as Arc does.
     case 'unfavorite': return { state: unpinTab(state, item.id), effect: null }
+    case 'duplicate': return { state: duplicateTab(state, item.id).state, effect: null }
+    case 'mute': return same({ kind: 'mute', id: item.id })
+    case 'ask-ai': return same({ kind: 'ask-ai', id: item.id })
+    case 'save-pdf': return same({ kind: 'save-pdf', id: item.id })
     case 'reset': return { state: resetTab(state, item.id), effect: null }
     case 'new-folder': {
       const { state: next, folder } = createFolder(state, item.section === 'pinned' && item.kind !== 'folder' ? { place: { after: item.id } } : item.kind === 'folder' ? { place: { inside: item.id } } : {})

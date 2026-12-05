@@ -6,7 +6,8 @@
  * a screen keeps the state in one signal and persistence can diff two of them.
  */
 
-import { keyBetween } from './order'
+import { displayHost } from './address'
+import { keyBetween, keysBetween } from './order'
 
 export type Section = 'favorites' | 'pinned' | 'today'
 export type ItemKind = 'tab' | 'folder' | 'split'
@@ -375,6 +376,80 @@ export function splitTabs(state: BrowserState, id: string, other: string, now = 
 export function leaveSplit(state: BrowserState, id: string): BrowserState {
   const found = splitOf(state, id)
   return found ? moveItem(state, id, { after: found.split.id }) : state
+}
+
+/** Swap the order of panes inside the split view holding `id` (A | B -> B | A, or rotate 3+ panes). */
+export function swapSplitPanes(state: BrowserState, id: string): BrowserState {
+  const found = splitOf(state, id)
+  if (!found || found.panes.length < 2) return state
+  const rotated = [...found.panes.slice(1), found.panes[0]!]
+  const keys = keysBetween(null, null, rotated.length)
+  const changes: Record<string, Item> = {}
+  rotated.forEach((pane, index) => { changes[pane.id] = { ...pane, order: keys[index]! } })
+  return update(state, changes)
+}
+
+/** Clone a tab into Today right below it (or at the top of Today if duplicating a pinned/favorite tab). */
+export function duplicateTab(state: BrowserState, id: string, now = Date.now()): { state: BrowserState, tab: Item | null } {
+  const source = state.items[id]
+  if (!source || source.kind !== 'tab' || !source.url) return { state, tab: null }
+  const space = source.space ?? state.activeSpace
+  const place: Place = source.section === 'today' && !source.parent ? { after: source.id } : 'start'
+  return openTab(state, { url: source.url, title: source.title, space, section: 'today', place, now })
+}
+
+/** Move a tab, folder, or split view to another space, keeping its section (`pinned` or `today`). */
+export function moveTabToSpace(state: BrowserState, id: string, targetSpace: string): BrowserState {
+  const item = state.items[id]
+  if (!item || item.section === 'favorites' || item.space === targetSpace) return state
+  if (!state.spaces.some(space => space.id === targetSpace)) return state
+  const targetSection: Section = item.section === 'pinned' ? 'pinned' : 'today'
+  const next = moveToList(state, id, { section: targetSection, space: targetSpace }, targetSection === 'today' ? 'start' : 'end')
+  const prevSpace = item.space
+  if (prevSpace && next.selected[prevSpace] === id) {
+    return { ...next, selected: { ...next.selected, [prevSpace]: neighbour(state, id) } }
+  }
+  return next
+}
+
+/**
+ * Arc Max's Tidy Tabs: groups Today's top-level tabs by host so tabs from the
+ * same site sit together (largest clusters first, then singletons by recency).
+ */
+export function tidyToday(state: BrowserState, space: string = state.activeSpace): { state: BrowserState, groups: number, moved: number } {
+  const top = childrenOf(state, { section: 'today', space, parent: null })
+  if (top.length < 2) return { state, groups: top.length ? 1 : 0, moved: 0 }
+  const hostOf = (item: Item): string => {
+    if (item.kind === 'split') {
+      const first = childrenOf(state, { section: 'today', space, parent: item.id })[0]
+      return first?.url ? displayHost(first.url).toLowerCase() : '~split'
+    }
+    return item.url ? displayHost(item.url).toLowerCase() : '~blank'
+  }
+  const buckets = new Map<string, Item[]>()
+  for (const item of top) {
+    const key = hostOf(item)
+    const list = buckets.get(key)
+    if (list) list.push(item)
+    else buckets.set(key, [item])
+  }
+  const orderedGroups = [...buckets.entries()].sort((a, b) => {
+    // Multi-tab site clusters first (largest first), then alphabetical host, then singletons in original order.
+    const multiA = a[1].length > 1 ? 1 : 0
+    const multiB = b[1].length > 1 ? 1 : 0
+    if (multiA !== multiB) return multiB - multiA
+    if (multiA && a[1].length !== b[1].length) return b[1].length - a[1].length
+    if (multiA) return a[0].localeCompare(b[0])
+    return top.indexOf(a[1][0]!) - top.indexOf(b[1][0]!)
+  })
+  const sorted = orderedGroups.flatMap(([, items]) => items)
+  let moved = 0
+  for (let i = 0; i < sorted.length; i++) if (sorted[i]!.id !== top[i]!.id) moved++
+  if (!moved) return { state, groups: buckets.size, moved: 0 }
+  const keys = keysBetween(null, null, sorted.length)
+  const changes: Record<string, Item> = {}
+  sorted.forEach((item, index) => { changes[item.id] = { ...item, order: keys[index]! } })
+  return { state: update(state, changes), groups: buckets.size, moved }
 }
 
 /**

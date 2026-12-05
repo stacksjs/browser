@@ -15,16 +15,48 @@ export const SEARCH_ENGINES: Record<SearchEngineName, { name: string, search: st
   brave: { name: 'Brave', search: 'https://search.brave.com/search?q=%s', suggest: 'https://search.brave.com/api/suggest?q=%s' },
 }
 
-export type Resolved = { kind: 'url', url: string } | { kind: 'search', url: string, query: string }
+export interface SearchBang {
+  tag: string
+  name: string
+  search: string
+  symbol: string
+}
+
+/** Arc/DuckDuckGo-style site search bangs (`!gh`, `!yt`, `!w`, `!npm`, `!mdn`, ...). */
+export const SEARCH_BANGS: Record<string, SearchBang> = {
+  gh: { tag: 'gh', name: 'GitHub', search: 'https://github.com/search?q=%s', symbol: 'chevron.left.forwardslash.chevron.right' },
+  yt: { tag: 'yt', name: 'YouTube', search: 'https://www.youtube.com/results?search_query=%s', symbol: 'play.rectangle' },
+  w: { tag: 'w', name: 'Wikipedia', search: 'https://en.wikipedia.org/w/index.php?search=%s', symbol: 'book' },
+  npm: { tag: 'npm', name: 'npm', search: 'https://www.npmjs.com/search?q=%s', symbol: 'shippingbox' },
+  mdn: { tag: 'mdn', name: 'MDN Docs', search: 'https://developer.mozilla.org/en-US/search?q=%s', symbol: 'doc.text.magnifyingglass' },
+  so: { tag: 'so', name: 'Stack Overflow', search: 'https://stackoverflow.com/search?q=%s', symbol: 'questionmark.circle' },
+  maps: { tag: 'maps', name: 'Google Maps', search: 'https://www.google.com/maps/search/%s', symbol: 'map' },
+  reddit: { tag: 'reddit', name: 'Reddit', search: 'https://www.reddit.com/search/?q=%s', symbol: 'bubble.left.and.bubble.right' },
+  x: { tag: 'x', name: 'X', search: 'https://x.com/search?q=%s', symbol: 'at' },
+  g: { tag: 'g', name: 'Google', search: SEARCH_ENGINES.google.search, symbol: 'magnifyingglass' },
+  ddg: { tag: 'ddg', name: 'DuckDuckGo', search: SEARCH_ENGINES.duckduckgo.search, symbol: 'magnifyingglass' },
+  kagi: { tag: 'kagi', name: 'Kagi', search: SEARCH_ENGINES.kagi.search, symbol: 'magnifyingglass' },
+  brave: { tag: 'brave', name: 'Brave', search: SEARCH_ENGINES.brave.search, symbol: 'magnifyingglass' },
+}
+
+export type Resolved =
+  | { kind: 'url', url: string }
+  | { kind: 'search', url: string, query: string, bang?: SearchBang }
 
 const SCHEME = /^[a-z][a-z\d+.-]*:/i
 const HOST_PORT = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:]+\])(?::\d{1,5})?(?:[/?#].*)?$/i
 const DOMAIN = /^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z][a-z\d-]{1,62}\.?(?::\d{1,5})?(?:[/?#].*)?$/i
 
-/** An address when it looks like one (a scheme, a domain, localhost or an IP), a search otherwise. */
+/** An address when it looks like one (a scheme, a domain, localhost or an IP), a bang search, or a search otherwise. */
 export function resolveInput(input: string, engine: SearchEngineName = 'google'): Resolved | null {
   const text = input.trim()
   if (!text) return null
+  const bangMatch = /^!([a-z0-9]+)\s+([\s\S]+)$/i.exec(text)
+  if (bangMatch) {
+    const bang = SEARCH_BANGS[bangMatch[1]!.toLowerCase()]
+    const query = bangMatch[2]!.trim()
+    if (bang && query) return { kind: 'search', query, url: bang.search.replace('%s', encodeURIComponent(query)), bang }
+  }
   // `stacksjs.com:8080` has a "scheme" to a URL parser; a real scheme is followed by `//` or is a known non-web one.
   const looksLikeHostPort = /^[^\s/:]+:\d+(?:[/?#]|$)/.test(text)
   if (SCHEME.test(text) && !looksLikeHostPort && !/\s/.test(text))

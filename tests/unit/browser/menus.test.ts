@@ -13,19 +13,19 @@ const ids = (entries: Array<{ id?: string }>) => entries.flatMap(entry => (entry
 describe('row menus', () => {
   it('offer a Today tab split view with the tab on screen, pinning, favorites, and closing', () => {
     const state = sample()
-    expect(ids(rowMenu(state, state.items.a!, 'b'))).toEqual(['split', 'pin', 'favorite', 'copy-link', 'rename', 'close'])
-    expect(ids(rowMenu(state, state.items.b!, 'b'))).toEqual(['pin', 'favorite', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(state, state.items.a!, 'b'))).toEqual(['split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(state, state.items.b!, 'b'))).toEqual(['pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
   })
 
   it('know a pinned tab moved from its address, a favorite, a pane, a folder and a split view', () => {
     let state = pinTab(sample(), 'a')
     state = updateItem(state, 'a', { url: 'https://a.com/elsewhere' })
-    expect(ids(rowMenu(state, state.items.a!, null))).toEqual(['unpin', 'favorite', 'new-folder', 'copy-link', 'rename', 'reset', 'close'])
+    expect(ids(rowMenu(state, state.items.a!, null))).toEqual(['unpin', 'favorite', 'new-folder', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'reset', 'close'])
     const favored = addFavorite(sample(), 'c')
-    expect(ids(rowMenu(favored, favored.items.c!, 'a'))).toEqual(['unfavorite', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(favored, favored.items.c!, 'a'))).toEqual(['unfavorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
     const split = splitTabs(sample(), 'a', 'b').state
-    expect(ids(rowMenu(split, split.items.a!, 'b'))).toEqual(['leave-split', 'pin', 'favorite', 'copy-link', 'rename', 'close'])
-    expect(ids(rowMenu(split, splitOf(split, 'a')!.split, 'b'))).toEqual(['separate', 'pin'])
+    expect(ids(rowMenu(split, split.items.a!, 'b'))).toEqual(['swap-split', 'leave-split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(split, splitOf(split, 'a')!.split, 'b'))).toEqual(['swap-split', 'separate', 'pin'])
     const folder = createFolder(sample(), { id: 'f' }).state
     expect(ids(rowMenu(folder, folder.items.f!, null))).toEqual(['rename', 'new-folder', 'ungroup'])
   })
