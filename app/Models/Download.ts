@@ -43,7 +43,13 @@ export default defineModel({
     state: {
       fillable: true,
       default: 'started',
-      validation: { rule: schema.enum(['started', 'finished', 'failed', 'cancelled']) },
+      validation: { rule: schema.enum(['started', 'scanning', 'finished', 'failed', 'cancelled', 'blocked']) },
+    },
+    /** Why a download failed or was blocked by Guardian's scan. */
+    reason: {
+      fillable: true,
+      default: '',
+      validation: { rule: schema.string().max(1024) },
     },
     /** Bytes so far, and in all (0 when the server did not say). */
     received: {

@@ -63,6 +63,7 @@
     "@stacksjs/actions": "^0.75.777",
     "@stacksjs/desktop-build": "^0.75.777",
     "@stacksjs/env": "^0.75.777",
+    "@stacksjs/malware": "^0.75.777",
     "@stacksjs/path": "^0.75.777",
     "@stacksjs/stx": "0.2.1008",
     "stacks": "^0.75.777",

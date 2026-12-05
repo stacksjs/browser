@@ -6,7 +6,7 @@
 
 import type { Item } from './sidebar'
 
-export type DownloadState = 'started' | 'finished' | 'failed' | 'cancelled'
+export type DownloadState = 'started' | 'scanning' | 'finished' | 'failed' | 'cancelled' | 'blocked'
 
 export interface DownloadRecord {
   /** Craft's id for the download. */
@@ -16,6 +16,8 @@ export interface DownloadRecord {
   path: string
   name: string
   state: DownloadState
+  /** Why a download failed or was blocked by malware scanning. */
+  reason?: string
   received: number
   /** 0 when the server did not say how big it is. */
   total: number
@@ -26,12 +28,21 @@ export interface DownloadRecord {
 /** What Craft reports for a download (`craft.web.on('download')`). */
 export interface DownloadEvent {
   id: string
-  state: 'started' | 'progress' | 'finished' | 'failed'
+  state: 'started' | 'progress' | 'scanning' | 'finished' | 'failed' | 'blocked'
   url?: string
   path?: string
+  partialPath?: string
   name?: string
+  message?: string
   received?: number
   total?: number
+}
+
+export interface DownloadScanVerdict {
+  verdict: 'allow' | 'block'
+  reason?: string
+  signature?: string
+  quarantineId?: string
 }
 
 export type ArchivedTab = Item & { archivedAt: number }
@@ -51,9 +62,13 @@ export function applyDownload(previous: DownloadRecord | undefined, event: Downl
     received: Math.max(base.received, event.received ?? 0),
     total: event.total && event.total > 0 ? event.total : base.total,
   }
-  if (event.state === 'finished' || event.state === 'failed') {
+  if (event.state === 'scanning') {
+    next.state = 'scanning'
+  }
+  else if (event.state === 'finished' || event.state === 'failed' || event.state === 'blocked') {
     next.state = event.state
     next.finishedAt = now
+    if (event.message) next.reason = event.message
     if (event.state === 'finished' && next.total) next.received = next.total
   }
   return next
@@ -125,6 +140,8 @@ export interface LibraryClient {
   downloads: (limit?: number) => Promise<DownloadRecord[]>
   /** Keep a download's state; progress between start and end need not be sent. */
   recordDownload: (download: DownloadRecord) => Promise<void>
+  /** Ask Guardian in the agent to scan a finished `.part` download before Craft reveals it. */
+  scanDownload: (download: { id: string, partialPath: string, path?: string, name?: string, url?: string }) => Promise<DownloadScanVerdict>
   clearDownloads: () => Promise<void>
 }
 
@@ -149,6 +166,23 @@ export function createLibraryClient(options: LibraryClientOptions): LibraryClien
     forgetPage: url => write(`/api/history?url=${encodeURIComponent(url)}`, { method: 'DELETE' }),
     downloads: (limit = 100) => read<DownloadRecord>(`/api/downloads?limit=${limit}`),
     recordDownload: download => write('/api/downloads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(download) }),
+    async scanDownload(download) {
+      try {
+        const response = await send(`${base}/api/downloads/scan`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(download),
+        })
+        if (!response.ok) return { verdict: 'block', reason: `Malware scanner returned ${response.status}` }
+        const data = await response.json() as Partial<DownloadScanVerdict>
+        return data.verdict === 'allow'
+          ? { verdict: 'allow' }
+          : { verdict: 'block', reason: data.reason || 'Blocked by malware scan', signature: data.signature, quarantineId: data.quarantineId }
+      }
+      catch {
+        return { verdict: 'block', reason: 'Malware scanner could not be reached' }
+      }
+    },
     clearDownloads: () => write('/api/downloads', { method: 'DELETE' }),
   }
 }
