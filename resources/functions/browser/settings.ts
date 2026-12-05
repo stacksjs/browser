@@ -6,6 +6,8 @@
 
 import type { SearchEngineName } from './address'
 import { SEARCH_ENGINES } from './address'
+import type { AiConfig, AiProvider } from './ai'
+import { AI_PROVIDER_CHOICES, DEFAULT_AI_CONFIG, DEFAULT_AI_MODELS } from './ai'
 
 export type ArchiveAfter = '12h' | '24h' | '7d' | '30d' | 'never'
 
@@ -13,15 +15,30 @@ export interface BrowserSettings {
   searchEngine: SearchEngineName
   /** Links other apps open go to a small floating window (Arc's Little Arc). */
   littleWindowForLinks: boolean
+  /** Links out of pinned tabs and favorites open in Peek over the page. */
+  peekLinks: boolean
+  /** Show the hovered link destination in a bottom-left status pill. */
+  linkPreview: boolean
   /** The ad blocker, everywhere. */
   blocking: boolean
   /** Cookie-consent banners hidden too. */
   cookieConsent: boolean
   /** Today's tabs left alone this long go to the archive. */
   archiveAfter: ArchiveAfter
+  /** Dia-style AI assistant provider and model configuration. */
+  ai: AiConfig
 }
 
-export const DEFAULT_SETTINGS: BrowserSettings = { searchEngine: 'google', littleWindowForLinks: true, blocking: true, cookieConsent: false, archiveAfter: '24h' }
+export const DEFAULT_SETTINGS: BrowserSettings = {
+  searchEngine: 'google',
+  littleWindowForLinks: true,
+  peekLinks: true,
+  linkPreview: true,
+  blocking: true,
+  cookieConsent: false,
+  archiveAfter: '24h',
+  ai: { ...DEFAULT_AI_CONFIG },
+}
 
 export const ARCHIVE_CHOICES: Array<{ label: string, value: ArchiveAfter }> = [
   { label: 'After 12 hours', value: '12h' },
@@ -33,6 +50,8 @@ export const ARCHIVE_CHOICES: Array<{ label: string, value: ArchiveAfter }> = [
 
 export const ENGINE_CHOICES: Array<{ label: string, value: SearchEngineName }> = (Object.keys(SEARCH_ENGINES) as SearchEngineName[]).map(value => ({ label: SEARCH_ENGINES[value].name, value }))
 
+export { AI_PROVIDER_CHOICES, DEFAULT_AI_MODELS }
+
 const HOUR = 3_600_000
 /** How long a Today tab may sit before it is archived; null for never. */
 export function archiveAfterMs(choice: ArchiveAfter): number | null {
@@ -40,17 +59,28 @@ export function archiveAfterMs(choice: ArchiveAfter): number | null {
 }
 
 const KEY = 'browser.settings'
+const VALID_PROVIDERS = new Set<AiProvider>(AI_PROVIDER_CHOICES.map(choice => choice.value))
 
 /** Settings as stored, any field missing or unreadable taking its default. */
 export function readSettings(read: (key: string) => unknown): BrowserSettings {
   const stored = read(KEY)
   const raw = stored && typeof stored === 'object' ? stored as Partial<BrowserSettings> : {}
+  const rawAi = raw.ai && typeof raw.ai === 'object' ? raw.ai as Partial<AiConfig> : {}
+  const provider: AiProvider = rawAi.provider && VALID_PROVIDERS.has(rawAi.provider) ? rawAi.provider : DEFAULT_AI_CONFIG.provider
   return {
     searchEngine: raw.searchEngine && raw.searchEngine in SEARCH_ENGINES ? raw.searchEngine : DEFAULT_SETTINGS.searchEngine,
     littleWindowForLinks: typeof raw.littleWindowForLinks === 'boolean' ? raw.littleWindowForLinks : DEFAULT_SETTINGS.littleWindowForLinks,
+    peekLinks: typeof raw.peekLinks === 'boolean' ? raw.peekLinks : DEFAULT_SETTINGS.peekLinks,
+    linkPreview: typeof raw.linkPreview === 'boolean' ? raw.linkPreview : DEFAULT_SETTINGS.linkPreview,
     blocking: typeof raw.blocking === 'boolean' ? raw.blocking : DEFAULT_SETTINGS.blocking,
     cookieConsent: typeof raw.cookieConsent === 'boolean' ? raw.cookieConsent : DEFAULT_SETTINGS.cookieConsent,
     archiveAfter: ARCHIVE_CHOICES.some(choice => choice.value === raw.archiveAfter) ? raw.archiveAfter! : DEFAULT_SETTINGS.archiveAfter,
+    ai: {
+      provider,
+      model: typeof rawAi.model === 'string' && rawAi.model.trim() ? rawAi.model.trim() : DEFAULT_AI_MODELS[provider],
+      apiKey: typeof rawAi.apiKey === 'string' ? rawAi.apiKey : '',
+      baseUrl: typeof rawAi.baseUrl === 'string' ? rawAi.baseUrl : '',
+    },
   }
 }
 

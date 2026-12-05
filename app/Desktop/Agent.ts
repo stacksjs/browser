@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { desktopResource } from '@stacksjs/desktop-build'
 import { response, route } from '@stacksjs/router'
 import desktop from '../../config/desktop'
+import { aiApi, createAiSkills } from './ai'
+import type { AiSkills } from './ai'
 import { arcApi } from './arc'
 import { blockerApi } from './blocker'
 import { boostsApi, createBoosts } from './boosts'
@@ -40,7 +42,9 @@ let session: Session | undefined
 let downloads: Downloads | undefined
 let sites: Sites | undefined
 let boosts: Boosts | undefined
+let aiSkills: AiSkills | undefined
 const database = () => (db ??= openBrowserDatabase(join(dataDir, 'Browser.sqlite')))
+const aiRoutes = aiApi(() => (aiSkills ??= createAiSkills(database())))
 const suggestRoutes = suggestApi(createSuggestions())
 const siteRoutes = sitesApi(() => (sites ??= createSites(database())))
 const arcRoutes = arcApi(() => (history ??= createHistory(database())))
@@ -82,3 +86,7 @@ route.delete('/api/boosts', request => boostRoutes.remove(request)).skipCsrf()
 route.get('/api/downloads', request => downloadRoutes.list(request))
 route.post('/api/downloads', request => downloadRoutes.record(request)).skipCsrf()
 route.delete('/api/downloads', () => downloadRoutes.clear()).skipCsrf()
+route.post('/api/ai/chat', request => aiRoutes.chat(request)).skipCsrf()
+route.get('/api/ai/skills', () => aiRoutes.skills())
+route.put('/api/ai/skills', request => aiRoutes.saveSkill(request)).skipCsrf()
+route.delete('/api/ai/skills', request => aiRoutes.removeSkill(request)).skipCsrf()
