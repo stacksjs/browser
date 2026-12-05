@@ -37,7 +37,8 @@ function parseConfig(raw: unknown): AiConfig {
   const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : DEFAULT_AI_MODELS[provider]
   const apiKey = typeof obj.apiKey === 'string' ? obj.apiKey.trim() : ''
   const baseUrl = typeof obj.baseUrl === 'string' ? obj.baseUrl.trim().replace(/\/+$/, '') : ''
-  return { provider, model, apiKey, baseUrl }
+  const instructions = typeof obj.instructions === 'string' ? obj.instructions.trim().slice(0, 1500) : ''
+  return { provider, model, apiKey, baseUrl, instructions }
 }
 
 function parseContexts(raw: unknown): PageContext[] {
@@ -79,7 +80,7 @@ async function callProvider(
       return (data.message?.content ?? '').trim()
     }
     if (config.provider === 'openai') {
-      if (!config.apiKey) throw new Error('Add an OpenAI API key in Settings → AI Assistant to use OpenAI.')
+      if (!config.apiKey) throw new Error('Add an OpenAI API key in Settings → Buddy to use OpenAI.')
       const endpoint = `${config.baseUrl || 'https://api.openai.com/v1'}/chat/completions`
       const res = await send(endpoint, {
         method: 'POST',
@@ -92,7 +93,7 @@ async function callProvider(
       return (data.choices?.[0]?.message?.content ?? '').trim()
     }
     if (config.provider === 'anthropic') {
-      if (!config.apiKey) throw new Error('Add an Anthropic API key in Settings → AI Assistant to use Claude.')
+      if (!config.apiKey) throw new Error('Add an Anthropic API key in Settings → Buddy to use Claude.')
       const endpoint = `${config.baseUrl || 'https://api.anthropic.com'}/v1/messages`
       const system = messages.find(m => m.role === 'system')?.content ?? ''
       const turns = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role, content: m.content }))
@@ -134,7 +135,7 @@ export function aiApi(skills: () => AiSkills, options: { fetch?: typeof fetch } 
       if (config.provider === 'local') {
         return json({ reply: localPageAnswer(prompt, contexts, skill), provider: 'local', model: DEFAULT_AI_MODELS.local })
       }
-      const messages = buildAiMessages(prompt, contexts, history, skill)
+      const messages = buildAiMessages(prompt, contexts, history, skill, config.instructions)
       try {
         const reply = await callProvider(config, messages, send)
         return json({ reply: reply || localPageAnswer(prompt, contexts, skill), provider: config.provider, model: config.model })

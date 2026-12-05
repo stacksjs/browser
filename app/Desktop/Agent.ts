@@ -13,10 +13,13 @@ import type { Boosts } from './boosts'
 import { openBrowserDatabase } from './database'
 import { createDownloads } from './downloads'
 import type { Downloads } from './downloads'
+import { downloadScanApi } from './download-scan'
 import { downloadsApi } from './downloads-api'
 import { createHistory } from './history'
 import type { History } from './history'
 import { historyApi } from './history-api'
+import { createNotes, notesApi } from './notes'
+import type { Notes } from './notes'
 import { createSession } from './session'
 import type { Session } from './session'
 import { sessionApi } from './session-api'
@@ -43,8 +46,10 @@ let downloads: Downloads | undefined
 let sites: Sites | undefined
 let boosts: Boosts | undefined
 let aiSkills: AiSkills | undefined
+let notes: Notes | undefined
 const database = () => (db ??= openBrowserDatabase(join(dataDir, 'Browser.sqlite')))
 const aiRoutes = aiApi(() => (aiSkills ??= createAiSkills(database())))
+const notesRoutes = notesApi(() => (notes ??= createNotes(database())))
 const suggestRoutes = suggestApi(createSuggestions())
 const siteRoutes = sitesApi(() => (sites ??= createSites(database())))
 const arcRoutes = arcApi(() => (history ??= createHistory(database())))
@@ -53,6 +58,7 @@ const arcRoutes = arcApi(() => (history ??= createHistory(database())))
 const blockerRoutes = blockerApi(() => import('very-good-adblock'), { dir: desktopResource('very-good-adblock') })
 const boostRoutes = boostsApi(() => (boosts ??= createBoosts(database())))
 const downloadRoutes = downloadsApi(() => (downloads ??= createDownloads(database())))
+const downloadScanRoutes = downloadScanApi()
 const historyRoutes = historyApi(() => (history ??= createHistory(database())))
 const sessionRoutes = sessionApi(() => {
   if (!session) {
@@ -85,8 +91,11 @@ route.put('/api/boosts', request => boostRoutes.save(request)).skipCsrf()
 route.delete('/api/boosts', request => boostRoutes.remove(request)).skipCsrf()
 route.get('/api/downloads', request => downloadRoutes.list(request))
 route.post('/api/downloads', request => downloadRoutes.record(request)).skipCsrf()
+route.post('/api/downloads/scan', request => downloadScanRoutes.scan(request)).skipCsrf()
 route.delete('/api/downloads', () => downloadRoutes.clear()).skipCsrf()
 route.post('/api/ai/chat', request => aiRoutes.chat(request)).skipCsrf()
 route.get('/api/ai/skills', () => aiRoutes.skills())
 route.put('/api/ai/skills', request => aiRoutes.saveSkill(request)).skipCsrf()
 route.delete('/api/ai/skills', request => aiRoutes.removeSkill(request)).skipCsrf()
+route.get('/api/notes', () => notesRoutes.all())
+route.put('/api/notes', request => notesRoutes.save(request)).skipCsrf()

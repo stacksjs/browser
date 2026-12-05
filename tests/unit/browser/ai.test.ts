@@ -60,9 +60,10 @@ describe('Dia AI assistant', () => {
     expect(mentioned.cleaned).toBe('compare Stacks Docs and GitHub PR please')
   })
 
-  it('detects Dia-style AI prompts in the command bar', () => {
+  it('detects Buddy prompts in the command bar', () => {
     expect(shouldOfferAiInCommandBar('? what is this page about')).toEqual({ offer: true, prompt: 'what is this page about' })
     expect(shouldOfferAiInCommandBar('ask summarize this article')).toEqual({ offer: true, prompt: 'summarize this article' })
+    expect(shouldOfferAiInCommandBar('buddy explain this API')).toEqual({ offer: true, prompt: 'explain this API' })
     expect(shouldOfferAiInCommandBar('how does WebKit hibernation work?')).toEqual({ offer: true, prompt: 'how does WebKit hibernation work?' })
     expect(shouldOfferAiInCommandBar('/summarize')).toEqual({ offer: true, prompt: '/summarize' })
     expect(shouldOfferAiInCommandBar('github.com').offer).toBe(false)
@@ -88,9 +89,17 @@ describe('Dia AI assistant', () => {
     expect(comparison).toContain('Arc Browser Notes')
   })
 
-  it('builds chat messages with system instructions, context, and history', () => {
-    const messages = buildAiMessages('Key points?', [samplePage], [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello' }], BUILTIN_SKILLS[0])
+  it('builds chat messages with Buddy persona, custom instructions, context, and history', () => {
+    const messages = buildAiMessages(
+      'Key points?',
+      [samplePage],
+      [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello' }],
+      BUILTIN_SKILLS[0],
+      'Always reply in 3 short bullets.',
+    )
     expect(messages[0]!.role).toBe('system')
+    expect(messages[0]!.content).toContain('Buddy')
+    expect(messages[0]!.content).toContain('Always reply in 3 short bullets.')
     expect(messages[0]!.content).toContain('Stacks Native Desktop Architecture')
     expect(messages[0]!.content).toContain('Summarize Page')
     expect(messages.at(-1)).toEqual({ role: 'user', content: 'Key points?' })

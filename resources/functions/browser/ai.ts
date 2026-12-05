@@ -12,6 +12,8 @@ export interface AiConfig {
   model: string
   apiKey: string
   baseUrl: string
+  /** Personalization / memory instructions for Buddy (like Dia's Personalization). */
+  instructions?: string
 }
 
 export interface PageContext {
@@ -62,6 +64,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   model: DEFAULT_AI_MODELS.local,
   apiKey: '',
   baseUrl: '',
+  instructions: '',
 }
 
 export const BUILTIN_SKILLS: AiSkill[] = [
@@ -199,7 +202,7 @@ export function resolveTabMentions(
 
 const QUESTION_STARTERS = /^(?:what|why|how|who|when|where|which|can|could|should|is|are|does|do|explain|summarize|compare|translate|rewrite|draft|list|find|tell\s+me)\b/i
 
-/** Whether a command-bar query looks like a Dia AI prompt rather than a plain URL. */
+/** Whether a command-bar query looks like a Buddy prompt rather than a plain URL. */
 export function shouldOfferAiInCommandBar(query: string): { offer: boolean, prompt: string } {
   const trimmed = query.trim()
   if (!trimmed) return { offer: false, prompt: '' }
@@ -207,8 +210,8 @@ export function shouldOfferAiInCommandBar(query: string): { offer: boolean, prom
     const prompt = trimmed.slice(1).trim()
     return { offer: prompt.length > 0, prompt }
   }
-  if (/^ask\s+/i.test(trimmed)) {
-    const prompt = trimmed.replace(/^ask\s+/i, '').trim()
+  if (/^(?:ask|buddy)\s+/i.test(trimmed)) {
+    const prompt = trimmed.replace(/^(?:ask|buddy)\s+/i, '').trim()
     return { offer: prompt.length > 0, prompt }
   }
   if (trimmed.startsWith('/')) return { offer: trimmed.length > 1, prompt: trimmed }
@@ -217,12 +220,13 @@ export function shouldOfferAiInCommandBar(query: string): { offer: boolean, prom
   return { offer: false, prompt: '' }
 }
 
-/** Assemble system + context + conversation turns for any chat model. */
+/** Assemble system + context + conversation turns for Buddy across any chat model. */
 export function buildAiMessages(
   prompt: string,
   contexts: PageContext[],
   history: Array<{ role: 'user' | 'assistant', text: string }> = [],
   skill?: AiSkill | null,
+  instructions?: string,
 ): Array<{ role: 'system' | 'user' | 'assistant', content: string }> {
   const contextBlocks = contexts.map((ctx, index) => {
     const lines = [`[Tab ${index + 1}] ${ctx.title || 'Untitled'} (${ctx.url || 'about:blank'})`]
@@ -233,9 +237,10 @@ export function buildAiMessages(
   }).join('\n\n---\n\n')
 
   const system = [
-    'You are the built-in AI assistant inside Browser (inspired by Dia).',
+    'You are Buddy, the built-in AI assistant inside Browser (inspired by Dia).',
     'Be concise, accurate, and grounded in the attached browser tab content.',
     'Cite specific headings, quotes, or tab titles when referencing a page. Never fabricate facts not present in the context.',
+    instructions?.trim() ? `User preferences & memory:\n${instructions.trim().slice(0, 1500)}` : '',
     skill ? `Active skill (${skill.name}): ${skill.prompt}` : '',
     contextBlocks ? `\nAttached browser context:\n${contextBlocks}` : '',
   ].filter(Boolean).join('\n')
@@ -252,7 +257,7 @@ export function buildAiMessages(
  */
 export function localPageAnswer(prompt: string, contexts: PageContext[], skill?: AiSkill | null): string {
   if (!contexts.length) {
-    return 'Open a page first or attach a tab with @name to ask about it. You can also connect Ollama, OpenAI, or Anthropic in Settings → AI Assistant for full generative chat.'
+    return 'Open a page first or attach a tab with @name to ask Buddy about it. You can also connect Ollama, OpenAI, or Anthropic in Settings → Buddy for full generative chat.'
   }
 
   const slug = skill?.slug ?? ''
@@ -263,7 +268,7 @@ export function localPageAnswer(prompt: string, contexts: PageContext[], skill?:
       const topHeadings = (ctx.headings ?? []).slice(0, 4).join(', ') || 'No section headings'
       return `${i + 1}. ${ctx.title || ctx.url} (${words.toLocaleString()} words, ~${mins} min read)\n   Topics: ${topHeadings}`
     })
-    return `Comparison across ${contexts.length} tabs:\n\n${rows.join('\n\n')}\n\nTip: Configure Ollama, OpenAI, or Anthropic in Settings → AI Assistant for deep semantic comparison.`
+    return `Comparison across ${contexts.length} tabs:\n\n${rows.join('\n\n')}\n\nTip: Configure Ollama, OpenAI, or Anthropic in Settings → Buddy for deep semantic comparison.`
   }
 
   const primary = contexts[0]!
@@ -305,7 +310,7 @@ export function localPageAnswer(prompt: string, contexts: PageContext[], skill?:
   if (picked.length) parts.push(`Key points:\n${picked.join('\n')}`)
   if (primary.headings?.length) parts.push(`Outline: ${primary.headings.slice(0, 6).join(' · ')}`)
   if (contexts.length > 1) parts.push(`Also attached: ${contexts.slice(1).map(c => c.title || c.url).join(', ')}`)
-  parts.push('Running in Offline mode. Connect Ollama, OpenAI, or Anthropic in Settings → AI Assistant for full AI answers.')
+  parts.push('Buddy is running in Offline mode. Connect Ollama, OpenAI, or Anthropic in Settings → Buddy for full generative answers.')
   return parts.join('\n\n')
 }
 
