@@ -6,7 +6,10 @@
 // anything that needs to resolve a name without loading the route table.
 //
 // For more information, please visit: https://stacksjs.com/docs
-export const routeNames = {} as const
+export const routeNames = {
+  'email.resend': '/email/verification-notification',
+  'email.verify': '/verify-email/{id}/{token}',
+} as const
 
 // Every `route.redirect()` and `route.permanentRedirect()` on a page path. The
 // views server answers these before it looks for a page: it never loads the
