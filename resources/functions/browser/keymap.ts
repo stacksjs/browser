@@ -9,11 +9,57 @@ export interface Menu { label: string, items: MenuItem[] }
 
 export type Command =
   | 'new-tab' | 'new-window' | 'new-private-window' | 'little-arc' | 'reopen-closed' | 'close-tab' | 'open-location'
-  | 'copy-url' | 'print' | 'save-pdf' | 'pin-tab' | 'duplicate-tab' | 'mute-tab' | 'split-view' | 'swap-split'
-  | 'toggle-sidebar' | 'ask-ai' | 'reader-mode' | 'find' | 'find-next' | 'find-previous'
+  | 'copy-url' | 'print' | 'save-pdf' | 'pin-tab' | 'duplicate-tab' | 'mute-tab' | 'mute-others' | 'split-view' | 'swap-split'
+  | 'toggle-sidebar' | 'ask-ai' | 'ask-buddy-selection' | 'space-notes' | 'filter-tabs' | 'reader-mode' | 'find' | 'find-next' | 'find-previous'
   | 'reload' | 'hard-reload' | 'back' | 'forward' | 'zoom-in' | 'zoom-out' | 'zoom-reset'
   | 'next-tab' | 'previous-tab' | 'next-space' | 'previous-space' | 'new-space' | 'library' | 'downloads'
-  | 'tidy-today' | 'clear-today' | 'view-source' | `space-${number}` | `favorite-${number}`
+  | 'tidy-today' | 'clear-today' | 'view-source' | 'shortcuts' | `space-${number}` | `favorite-${number}`
+
+export interface ShortcutGroup { title: string, items: Array<{ keys: string, label: string }> }
+
+export const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  {
+    title: 'Navigation & Command Bar',
+    items: [
+      { keys: '⌘T', label: 'New Tab / Command Bar (!bangs, math, search)' },
+      { keys: '⌘L', label: 'Focus Address Bar' },
+      { keys: '⌘[ / ⌘]', label: 'Back / Forward' },
+      { keys: '⌘R / ⌘⇧R', label: 'Reload / Hard Reload' },
+      { keys: '⇧Click', label: 'Open Link in Peek Preview' },
+      { keys: '⌥Click', label: 'Download Link Target' },
+    ],
+  },
+  {
+    title: 'Buddy & Space Notes',
+    items: [
+      { keys: '⌘E', label: 'Ask Buddy (Page Chat, /skills, @tabs)' },
+      { keys: '⌘⇧E', label: 'Toggle Space Notes' },
+      { keys: '⌘⌥R', label: 'Toggle Reader Mode' },
+    ],
+  },
+  {
+    title: 'Tabs & Split View',
+    items: [
+      { keys: '⌘D / ⌘⇧D', label: 'Pin Tab / Duplicate Tab' },
+      { keys: '⌘W / ⌘⇧T', label: 'Close Tab / Reopen Closed Tab' },
+      { keys: '⌘⇧= / ⌘⌥S', label: 'Add Split View / Swap Split Panes' },
+      { keys: '⌘⌥M', label: 'Mute or Unmute Tab' },
+      { keys: '⌘⌥T / ⌘⇧K', label: 'Tidy Today Tabs / Clear Today' },
+      { keys: '⌘⇧F', label: 'Filter Sidebar Tabs' },
+    ],
+  },
+  {
+    title: 'Spaces, Library & Window',
+    items: [
+      { keys: '⌘S', label: 'Toggle Sidebar' },
+      { keys: '⌃1–9 / ⌘1–9', label: 'Switch Space / Open Favorite' },
+      { keys: '⌘⌥← / →', label: 'Previous / Next Space' },
+      { keys: '⌘⇧L / ⌘⇧J', label: 'Open Library / Downloads' },
+      { keys: '⌘⇧C / ⌘⇧P', label: 'Copy URL / Save Page as PDF' },
+      { keys: '⌘/', label: 'Keyboard Shortcuts' },
+    ],
+  },
+]
 
 const SEP: MenuItem = { separator: true }
 const numbered = (prefix: 'space' | 'favorite', label: string, modifier: string): MenuItem[] =>
@@ -43,7 +89,10 @@ export function browserMenus(): Menu[] {
     ] },
     { label: 'View', items: [
       { id: 'toggle-sidebar', label: 'Toggle Sidebar', shortcut: 'cmd+s' },
-      { id: 'ask-ai', label: 'Ask AI…', shortcut: 'cmd+e' },
+      { id: 'ask-ai', label: 'Ask Buddy…', shortcut: 'cmd+e' },
+      { id: 'ask-buddy-selection', label: 'Ask Buddy About Selection' },
+      { id: 'space-notes', label: 'Space Notes', shortcut: 'cmd+shift+e' },
+      { id: 'filter-tabs', label: 'Filter Sidebar Tabs', shortcut: 'cmd+shift+f' },
       { id: 'reader-mode', label: 'Toggle Reader Mode', shortcut: 'cmd+alt+r' },
       { id: 'split-view', label: 'Add Split View', shortcut: 'cmd+shift+=' },
       { id: 'swap-split', label: 'Swap Split Panes', shortcut: 'cmd+alt+s' },
@@ -57,6 +106,7 @@ export function browserMenus(): Menu[] {
       SEP,
       // Pages are inspectable: Inspect Element is on every page's own right-click menu.
       { id: 'view-source', label: 'View Source', shortcut: 'cmd+alt+u' },
+      { id: 'shortcuts', label: 'Keyboard Shortcuts', shortcut: 'cmd+/' },
     ] },
     { label: 'Tabs', items: [
       { id: 'back', label: 'Back', shortcut: 'cmd+[' },
@@ -65,6 +115,7 @@ export function browserMenus(): Menu[] {
       { id: 'pin-tab', label: 'Pin Tab', shortcut: 'cmd+d' },
       { id: 'duplicate-tab', label: 'Duplicate Tab', shortcut: 'cmd+shift+d' },
       { id: 'mute-tab', label: 'Mute / Unmute Tab', shortcut: 'cmd+alt+m' },
+      { id: 'mute-others', label: 'Mute Other Tabs' },
       { id: 'next-tab', label: 'Next Tab', shortcut: 'ctrl+tab' },
       { id: 'previous-tab', label: 'Previous Tab', shortcut: 'ctrl+shift+tab' },
       SEP,

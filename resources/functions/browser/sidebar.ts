@@ -124,6 +124,17 @@ export function rows(state: BrowserState, section: Section, space: string | null
   return out
 }
 
+/** Narrow sidebar rows to those matching a live sidebar filter query (by name, title, or URL). */
+export function filterRows(list: Row[], query: string): Row[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return list
+  const matches = (item: Item) => {
+    const haystack = `${item.name ?? ''} ${item.title ?? ''} ${item.url ?? ''}`.toLowerCase()
+    return haystack.includes(needle)
+  }
+  return list.filter(row => matches(row.item) || Boolean(row.panes?.some(matches)))
+}
+
 /** The tab a space shows now, if any. */
 export function selectedTab(state: BrowserState, space: string = state.activeSpace): Item | null {
   const id = state.selected[space]
@@ -518,6 +529,40 @@ export function resetTab(state: BrowserState, id: string): BrowserState {
 export function clearToday(state: BrowserState, space: string = state.activeSpace): { state: BrowserState, archived: Item[] } {
   const archived = Object.values(state.items).filter(item => item.section === 'today' && item.space === space && item.kind === 'tab')
   return archive(state, archived)
+}
+
+/** Close every Today tab in `keepId`'s space except `keepId`, keeping them reopenable in `closed`. */
+export function closeOtherToday(state: BrowserState, keepId: string): { state: BrowserState, closed: Item[] } {
+  const keep = state.items[keepId]
+  if (!keep || keep.kind !== 'tab' || keep.section !== 'today') return { state, closed: [] }
+  const space = keep.space ?? state.activeSpace
+  const victims = rows(state, 'today', space)
+    .flatMap(row => row.panes ?? (row.item.kind === 'tab' ? [row.item] : []))
+    .filter(tab => tab.id !== keepId)
+  return closeManyToday(state, space, victims, keepId)
+}
+
+/** Close every Today tab appearing below `id` in sidebar order, keeping them reopenable in `closed`. */
+export function closeTodayBelow(state: BrowserState, id: string): { state: BrowserState, closed: Item[] } {
+  const anchor = state.items[id]
+  if (!anchor || anchor.kind !== 'tab' || anchor.section !== 'today') return { state, closed: [] }
+  const space = anchor.space ?? state.activeSpace
+  const ordered = rows(state, 'today', space).flatMap(row => row.panes ?? (row.item.kind === 'tab' ? [row.item] : []))
+  const index = ordered.findIndex(tab => tab.id === id)
+  if (index < 0 || index >= ordered.length - 1) return { state, closed: [] }
+  return closeManyToday(state, space, ordered.slice(index + 1), id)
+}
+
+function closeManyToday(state: BrowserState, space: string, victims: Item[], fallbackSelected: string): { state: BrowserState, closed: Item[] } {
+  if (!victims.length) return { state, closed: [] }
+  const gone = new Set(victims.map(tab => tab.id))
+  const currentSelected = state.selected[space]
+  const selected = currentSelected && gone.has(currentSelected)
+    ? { ...state.selected, [space]: fallbackSelected }
+    : state.selected
+  const changes = Object.fromEntries(victims.map(tab => [tab.id, null]))
+  const closed = [...state.closed, ...victims].slice(-CLOSED_LIMIT)
+  return { state: dissolveLoneSplits(update(state, changes, { selected, closed })), closed: victims }
 }
 
 /** Today tabs left alone longer than `idleMs` go to the archive; the one on screen never does. */

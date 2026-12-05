@@ -13,8 +13,9 @@ const ids = (entries: Array<{ id?: string }>) => entries.flatMap(entry => (entry
 describe('row menus', () => {
   it('offer a Today tab split view with the tab on screen, pinning, favorites, and closing', () => {
     const state = sample()
-    expect(ids(rowMenu(state, state.items.a!, 'b'))).toEqual(['split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
-    expect(ids(rowMenu(state, state.items.b!, 'b'))).toEqual(['pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(state, state.items.a!, 'b'))).toEqual(['split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close', 'close-others', 'close-below'])
+    expect(ids(rowMenu(state, state.items.b!, 'b'))).toEqual(['pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close', 'close-others', 'close-below'])
+    expect(ids(rowMenu(state, state.items.c!, 'b'))).toEqual(['split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close', 'close-others'])
   })
 
   it('know a pinned tab moved from its address, a favorite, a pane, a folder and a split view', () => {
@@ -24,7 +25,7 @@ describe('row menus', () => {
     const favored = addFavorite(sample(), 'c')
     expect(ids(rowMenu(favored, favored.items.c!, 'a'))).toEqual(['unfavorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
     const split = splitTabs(sample(), 'a', 'b').state
-    expect(ids(rowMenu(split, split.items.a!, 'b'))).toEqual(['swap-split', 'leave-split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close'])
+    expect(ids(rowMenu(split, split.items.a!, 'b'))).toEqual(['swap-split', 'leave-split', 'pin', 'favorite', 'duplicate', 'mute', 'ask-ai', 'copy-link', 'rename', 'close', 'close-others', 'close-below'])
     expect(ids(rowMenu(split, splitOf(split, 'a')!.split, 'b'))).toEqual(['swap-split', 'separate', 'pin'])
     const folder = createFolder(sample(), { id: 'f' }).state
     expect(ids(rowMenu(folder, folder.items.f!, null))).toEqual(['rename', 'new-folder', 'ungroup'])

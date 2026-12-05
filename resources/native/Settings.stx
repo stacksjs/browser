@@ -1,10 +1,12 @@
 <script client>
+import { formatAirTrafficLines, parseAirTrafficLines } from '../functions/browser/air-traffic'
 import { AI_PROVIDER_CHOICES, ARCHIVE_CHOICES, DEFAULT_AI_MODELS, ENGINE_CHOICES, readSettings, writeSettings } from '../functions/browser/settings'
 import { createImportClient, importSummary } from '../functions/browser/onboarding'
 
 // The browser's settings. Written to craft.storage, then posted so the open
 // windows pick them up at once.
 const settings = state(readSettings(key => craft.storage.getSync(key)))
+const airTrafficText = state(formatAirTrafficLines(settings().airTraffic))
 const isDefault = state(null)
 const cleared = state('')
 const importClient = createImportClient({ base: craft.app.url || '' })
@@ -30,6 +32,10 @@ function changeAi(field, value) {
     ? { ...current, provider: value, model: DEFAULT_AI_MODELS[value] || current.model }
     : { ...current, [field]: value }
   save({ ...settings(), ai: nextAi })
+}
+function changeAirTraffic(text) {
+  airTrafficText.set(text)
+  save({ ...settings(), airTraffic: parseAirTrafficLines(text) })
 }
 function pick(event) { return event && typeof event === 'object' && 'value' in event ? event.value : event }
 
@@ -83,7 +89,7 @@ onMount(async () => {
     </View>
 
     <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
-      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">AI Assistant (⌘E)</Text>
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Buddy (⌘E)</Text>
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Provider</Text>
         <Picker :value="settings().ai.provider" :options="AI_PROVIDER_CHOICES" testID="setting-ai-provider" @change="changeAi('provider', pick($event))" />
@@ -100,11 +106,21 @@ onMount(async () => {
         <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">Endpoint URL (optional)</Text>
         <TextInput class="px-[8px] h-[32px] text-[13px]" :value="settings().ai.baseUrl" :placeholder="settings().ai.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'Default API endpoint'" testID="setting-ai-base" @input="changeAi('baseUrl', textOf($event))" />
       </View>
-      <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">{{ settings().ai.provider === 'local' ? 'Built-in Offline mode extracts key points, outlines, and tab comparisons locally without any API key.' : 'Page text and @mentioned tabs are sent only when you ask a question.' }}</Text>
+      <View class="gap-[6px]">
+        <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">Personalization & Memory (optional)</Text>
+        <TextInput multiline class="p-[8px] h-[72px] text-[13px]" :value="settings().ai.instructions" placeholder="e.g. Keep answers concise, use bullet points, prefer TypeScript examples…" testID="setting-ai-instructions" @input="changeAi('instructions', textOf($event))" />
+      </View>
+      <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">{{ settings().ai.provider === 'local' ? 'Built-in Offline mode extracts key points, outlines, and tab comparisons locally without any API key.' : 'Page text and @mentioned tabs are sent to Buddy only when you ask a question.' }}</Text>
     </View>
 
     <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
-      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Privacy</Text>
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Air Traffic Control</Text>
+      <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">Route matching links into a Space automatically (one rule per line: host -> Space name).</Text>
+      <TextInput multiline class="p-[8px] h-[84px] text-[13px]" :value="airTrafficText()" placeholder="github.com -> Work&#10;*.figma.com -> Design" testID="setting-air-traffic" @input="changeAirTraffic(textOf($event))" />
+    </View>
+
+    <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Privacy & Security</Text>
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Block ads and trackers (very-good-adblock)</Text>
         <Switch :value="settings().blocking" testID="setting-blocking" @change="change('blocking', !settings().blocking)" />
@@ -112,6 +128,10 @@ onMount(async () => {
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Hide cookie banners</Text>
         <Switch :value="settings().cookieConsent" testID="setting-consent" @change="change('cookieConsent', !settings().cookieConsent)" />
+      </View>
+      <View class="flex-row items-center">
+        <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Scan finished downloads for malware (Guardian)</Text>
+        <Switch :value="settings().scanDownloads" testID="setting-scan-downloads" @change="change('scanDownloads', !settings().scanDownloads)" />
       </View>
       <View class="flex-row gap-[10px] items-center">
         <Button title="Clear History" variant="secondary" testID="setting-clear-history" @click="clearHistory()" />

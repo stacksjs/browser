@@ -43,32 +43,34 @@ takes `--test-dir <dir>`: it records the real AppKit view tree in `state.json` a
 | Path | What it holds |
 |---|---|
 | `config/desktop.ts` | The Mac app: name, bundle id, WebKit, default-browser registration, permissions, Dock menu, its three screens |
-| `resources/native/Main.stx` | The main window: sidebar, content (one page or a split view), Dia-style AI assistant panel, command bar, Library, site controls, find, downloads, Peek, Boosts, onboarding |
+| `resources/native/Main.stx` | The main window: sidebar with live tab filter, content (one page or a split view), Ask Buddy panel, per-Space Notes panel, command bar with shortcut hints, Keyboard Shortcuts modal, Library, site controls, find, Guardian-scanned downloads, Peek, Boosts, onboarding |
 | `resources/native/Little.stx` | The small floating window links from other apps open in (with back/forward, inline URL editing); Open in Browser hands the live page to the main window |
-| `resources/native/Settings.stx` | Settings (cmd-,) including AI Assistant (Offline / Ollama / OpenAI / Anthropic), kept in `craft.storage` and posted to open windows |
-| `resources/functions/browser/sidebar.ts` | Spaces, Favorites, Pinned tabs and folders, Today, split views of up to four tabs, Tidy Today, duplicate, move across spaces, swap split panes; every change returns a new state |
-| `resources/functions/browser/ai.ts` | Dia-style page-aware AI chat, built-in and custom `/skills`, `@tab` mentions, and offline extractive fallback |
+| `resources/native/Settings.stx` | Settings (cmd-,) including Buddy (Offline / Ollama / OpenAI / Anthropic + Personalization Memory), Air Traffic Control rules, and Guardian download scanning |
+| `resources/functions/browser/sidebar.ts` | Spaces, Favorites, Pinned tabs and folders, Today, split views of up to four tabs, Tidy Today, close other / tabs below, live tab filter, duplicate, move across spaces, swap split panes; every change returns a new state |
+| `resources/functions/browser/ai.ts` | Ask Buddy page-aware chat, built-in and custom `/skills`, `@tab` mentions, custom memory/instructions, and offline extractive fallback |
+| `resources/functions/browser/air-traffic.ts` | Arc-style Air Traffic Control: pattern-based URL routing into specific Spaces |
+| `resources/functions/browser/notes.ts` | Per-Space scratchpad Notes client and page/Buddy clipping formatter |
 | `resources/functions/browser/calculator.ts` | Instant command-bar arithmetic and unit conversions (temperature, length, weight, data, CSS) |
 | `resources/functions/browser/reader.ts` | Distraction-free Reader Mode overlay and bottom-left hovered link preview bridge |
-| `resources/functions/browser/menus.ts` | What right-clicking a row or a space offers, and what each choice does (profiles, mute, duplicate, move to space, Ask AI) |
+| `resources/functions/browser/menus.ts` | What right-clicking a row or a space offers, and what each choice does (profiles, mute, duplicate, move to space, close others/below, Ask Buddy) |
 | `resources/functions/browser/theme.ts` | A space's light and dark palettes from one to three colours, with readable text |
 | `resources/functions/browser/order.ts` | Sort keys, so a drag rewrites one row |
 | `resources/functions/browser/pages.ts` | Which tabs have a live page: created on first show, released when they sleep |
 | `resources/functions/browser/hibernation.ts` | When an unseen tab gives its page up |
-| `resources/functions/browser/rank.ts`, `actions.ts`, `suggestions.ts` | Command-bar results: tabs, history, actions, bangs (`!gh`, `!yt`, `!w`, `!npm`, `!mdn`), quick calc, AI prompts and search suggestions, by match quality and frecency |
-| `resources/functions/browser/keymap.ts` | Arc & Dia keyboard shortcuts, as menus |
-| `resources/functions/browser/library.ts` | The Library's archive, history and downloads, grouped by day |
+| `resources/functions/browser/rank.ts`, `actions.ts`, `suggestions.ts` | Command-bar results: tabs, history, actions with shortcut hints, bangs (`!gh`, `!yt`, `!w`, `!npm`, `!mdn`), quick calc, Buddy prompts and search suggestions, by match quality and frecency |
+| `resources/functions/browser/keymap.ts` | Arc & Dia keyboard shortcuts, menus, and Keyboard Shortcuts sheet (`⌘/`) |
+| `resources/functions/browser/library.ts` | The Library's archive, history and Guardian-scanned downloads, grouped by day |
 | `resources/functions/browser/sites.ts` | Per-site settings: the blocker, zoom, camera and microphone answers |
 | `resources/functions/browser/blocker.ts` | very-good-adblock's lists and page scripts handed to WebKit, compiled only when they change |
 | `resources/functions/browser/boosts.ts` | A site's own CSS, JS and zapped elements |
-| `resources/functions/browser/peek.ts` | Which links open over the page instead of as a tab |
+| `resources/functions/browser/peek.ts` | Which links open over the page instead of as a tab (plus Shift-click Peek) |
 | `resources/functions/browser/settings.ts` | The browser's settings and their defaults |
 | `resources/functions/browser/arc-import.ts`, `onboarding.ts` | Arc's sidebar as this browser's, merged into what is there, and the first-launch steps |
 | `resources/functions/browser/history-client.ts`, `session.ts` | Visits and sidebar changes sent to the agent in batches, and flushed on quit |
-| `app/Desktop/Agent.ts` | Routes only the desktop app serves: history, session, archive, downloads, sites, boosts, AI chat & skills, suggestions, blocker, Arc import |
+| `app/Desktop/Agent.ts` | Routes only the desktop app serves: history, session, archive, downloads, Guardian scan (`/api/downloads/scan`), notes, sites, boosts, Buddy chat & skills, suggestions, blocker, Arc import |
 | `app/Desktop/database.ts` | Opens `~/Library/Application Support/Browser/Browser.sqlite` with every model, so one schema covers the file |
-| `app/Desktop/*.ts` | One store and its API per table, plus `ai.ts`, `arc.ts` (reads copies of Arc's files) and `suggest.ts` (the search engine's suggestions) |
-| `app/Models/` | `AiSkill`, `HistoryEntry`, `Space`, `SidebarItem`, `SessionValue`, `Download`, `SiteSetting`, `Boost` |
+| `app/Desktop/*.ts` | One store and its API per table, plus `ai.ts`, `download-scan.ts` (Guardian `@stacksjs/malware`), `notes.ts`, `arc.ts` and `suggest.ts` |
+| `app/Models/` | `AiSkill`, `SpaceNote`, `HistoryEntry`, `Space`, `SidebarItem`, `SessionValue`, `Download`, `SiteSetting`, `Boost` |
 
 The Arc importer only ever reads a copy of Arc's files; it never writes them.
 

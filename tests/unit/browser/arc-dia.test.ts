@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'bun:test'
+import { openBrowserDatabase } from '../../../app/Desktop/database'
+import { createNotes, notesApi } from '../../../app/Desktop/notes'
+import { actionShortcut } from '../../../resources/functions/browser/actions'
 import { resolveInput } from '../../../resources/functions/browser/address'
+import { formatAirTrafficLines, matchesAirTraffic, parseAirTrafficLines, routeUrlToSpace } from '../../../resources/functions/browser/air-traffic'
 import { evaluateQuickCalc } from '../../../resources/functions/browser/calculator'
+import { SHORTCUT_GROUPS } from '../../../resources/functions/browser/keymap'
 import { rowMenu, runRowAction } from '../../../resources/functions/browser/menus'
+import { createNotesClient, formatNoteClip } from '../../../resources/functions/browser/notes'
 import { LINK_PREVIEW_SCRIPT, READER_TOGGLE_SCRIPT } from '../../../resources/functions/browser/reader'
 import {
+  closeOtherToday,
+  closeTodayBelow,
   createSpace,
   createState,
   duplicateTab,
+  filterRows,
   moveTabToSpace,
   openTab,
   pinTab,
@@ -94,9 +103,11 @@ describe('Arc tab power actions', () => {
     expect(rows(moved, 'today', 'work').map(r => r.item.id)).toContain('c')
     expect(rows(moved, 'today', 'personal').map(r => r.item.id)).not.toContain('c')
 
-    // Context menu offers Move to Work, Duplicate, Mute, and Ask AI.
-    const menuIds = rowMenu(state, state.items.c!, 'c').map(e => e.id).filter(Boolean)
+    // Context menu offers Move to Work, Duplicate, Mute, and Ask Buddy.
+    const menu = rowMenu(state, state.items.c!, 'c')
+    const menuIds = menu.map(e => e.id).filter(Boolean)
     expect(menuIds).toEqual(expect.arrayContaining(['duplicate', 'mute', 'ask-ai', 'move-space:work']))
+    expect(menu.find(e => e.id === 'ask-ai')?.title).toBe('Ask Buddy About Tab')
     expect(runRowAction(state, state.items.c!, 'mute', 'c').effect).toEqual({ kind: 'mute', id: 'c' })
     expect(runRowAction(state, state.items.c!, 'ask-ai', 'c').effect).toEqual({ kind: 'ask-ai', id: 'c' })
   })
@@ -128,5 +139,87 @@ describe('reader mode and hover link preview scripts', () => {
     expect(() => new Function(READER_TOGGLE_SCRIPT)).not.toThrow()
     // eslint-disable-next-line no-new-func
     expect(() => new Function(LINK_PREVIEW_SCRIPT.js!)).not.toThrow()
+  })
+})
+
+describe('tab filtering, batch close, and shortcuts', () => {
+  it('filters sidebar rows by title, custom name, URL, or split pane', () => {
+    let state = createState({ name: 'Personal' })
+    state = openTab(state, { id: 'a', url: 'https://github.com/stacksjs/browser', title: 'Browser Repo', place: 'end' }).state
+    state = openTab(state, { id: 'b', url: 'https://news.ycombinator.com', title: 'Hacker News', place: 'end' }).state
+    state = openTab(state, { id: 'c', url: 'https://figma.com/file/1', title: 'Design Spec', place: 'end' }).state
+    state = splitTabs(state, 'b', 'c').state
+    const todayRows = rows(state, 'today')
+    expect(filterRows(todayRows, '')).toHaveLength(2)
+    expect(filterRows(todayRows, 'stacksjs').map(r => r.item.id)).toEqual(['a'])
+    expect(filterRows(todayRows, 'figma')).toHaveLength(1)
+    expect(filterRows(todayRows, 'does-not-exist')).toEqual([])
+  })
+
+  it('closes other Today tabs and tabs below while keeping them reopenable', () => {
+    let state = createState({ name: 'Personal' })
+    for (const id of ['a', 'b', 'c', 'd']) state = openTab(state, { id, url: `https://${id}.test`, place: 'end' }).state
+    const below = closeTodayBelow(state, 'b')
+    expect(below.closed.map(t => t.id)).toEqual(['c', 'd'])
+    expect(rows(below.state, 'today').map(r => r.item.id)).toEqual(['a', 'b'])
+    expect(below.state.closed.map(t => t.id)).toEqual(['c', 'd'])
+
+    const others = closeOtherToday(state, 'b')
+    expect(others.closed.map(t => t.id)).toEqual(['a', 'c', 'd'])
+    expect(rows(others.state, 'today').map(r => r.item.id)).toEqual(['b'])
+    expect(others.state.selected[others.state.activeSpace]).toBe('b')
+
+    const viaMenu = runRowAction(state, state.items.b!, 'close-below', 'd')
+    expect(viaMenu.effect).toEqual({ kind: 'released', ids: ['c', 'd'] })
+  })
+
+  it('exposes command shortcut badges and shortcut groups', () => {
+    expect(actionShortcut('ask-ai')).toBe('⌘E')
+    expect(actionShortcut('space-notes')).toBe('⌘⇧E')
+    expect(actionShortcut('shortcuts')).toBe('⌘/')
+    expect(SHORTCUT_GROUPS.length).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('Air Traffic Control', () => {
+  it('matches host, wildcard, and path patterns and routes to spaces', () => {
+    expect(matchesAirTraffic('https://github.com/stacksjs/browser', 'github.com')).toBe(true)
+    expect(matchesAirTraffic('https://gist.github.com/chris', 'github.com')).toBe(true)
+    expect(matchesAirTraffic('https://app.figma.com/file/123', '*.figma.com')).toBe(true)
+    expect(matchesAirTraffic('https://docs.google.com/spreadsheets/d/1', 'docs.google.com/spreadsheets/*')).toBe(true)
+    expect(matchesAirTraffic('https://docs.google.com/document/d/1', 'docs.google.com/spreadsheets/*')).toBe(false)
+
+    const rules = parseAirTrafficLines('# Comment\ngithub.com -> Work\n*.figma.com -> Design\n')
+    expect(rules).toHaveLength(2)
+    expect(formatAirTrafficLines(rules)).toBe('github.com -> Work\n*.figma.com -> Design')
+
+    let state = createState({ id: 'p', name: 'Personal' })
+    state = createSpace(state, { id: 'w', name: 'Work' }).state
+    state = createSpace(state, { id: 'd', name: 'Design' }).state
+    expect(routeUrlToSpace('https://github.com/stacksjs/browser', rules, state.spaces)).toBe('w')
+    expect(routeUrlToSpace('https://www.figma.com/design/abc', rules, state.spaces)).toBe('d')
+    expect(routeUrlToSpace('https://example.com', rules, state.spaces)).toBeNull()
+  })
+})
+
+describe('Space Notes', () => {
+  it('persists per-space notes in SQLite and formats clips cleanly', async () => {
+    const db = openBrowserDatabase(':memory:')
+    const store = createNotes(db)
+    const api = notesApi(() => store)
+    const client = createNotesClient({
+      base: 'http://127.0.0.1',
+      fetch: async (url, init) => {
+        const req = new Request(url, init)
+        return init?.method === 'PUT' ? api.save(req) : api.all()
+      },
+    })
+
+    await client.save({ spaceId: 'sp-1', body: 'Hello space note', updatedAt: 1000 })
+    const all = await client.all()
+    expect(all['sp-1']).toEqual({ spaceId: 'sp-1', body: 'Hello space note', updatedAt: 1000 })
+
+    expect(formatNoteClip('Important quote', { title: 'Docs', url: 'https://stacksjs.com' }))
+      .toBe('\n\n--- Docs (https://stacksjs.com) ---\nImportant quote')
   })
 })

@@ -1,16 +1,18 @@
 <script client>
-import { actionCandidates, actionSymbol } from '../functions/browser/actions'
+import { actionCandidates, actionShortcut, actionSymbol } from '../functions/browser/actions'
 import { displayHost, displayTitle, resolveInput } from '../functions/browser/address'
 import { BUILTIN_SKILLS, createAiClient, normalizeSkillSlug, PAGE_CONTEXT_SCRIPT, parsePageContext, resolveSkillInvocation, resolveTabMentions, shouldOfferAiInCommandBar } from '../functions/browser/ai'
+import { routeUrlToSpace } from '../functions/browser/air-traffic'
 import { mergeImported } from '../functions/browser/arc-import'
 import { createBlocker } from '../functions/browser/blocker'
 import { boostScripts, createBoostClient, newBoost, ZAP_SCRIPT, zapReadScript } from '../functions/browser/boosts'
 import { evaluateQuickCalc } from '../functions/browser/calculator'
 import { tabsToSleep } from '../functions/browser/hibernation'
 import { createHistoryClient } from '../functions/browser/history-client'
-import { browserMenus } from '../functions/browser/keymap'
+import { browserMenus, SHORTCUT_GROUPS } from '../functions/browser/keymap'
 import { applyDownload, createLibraryClient, downloadFraction, formatBytes, formatTime, groupByDay } from '../functions/browser/library'
 import { addSpace, profileName, rowMenu, runRowAction, runSpaceAction, spaceMenu } from '../functions/browser/menus'
+import { createNotesClient, formatNoteClip } from '../functions/browser/notes'
 import { createImportClient, importSummary, keepSignedIn, nextStep, SETTLE_IN_TIPS, signInOffer, signInSummary } from '../functions/browser/onboarding'
 import { createPages } from '../functions/browser/pages'
 import { shouldPeek } from '../functions/browser/peek'
@@ -18,7 +20,7 @@ import { rank } from '../functions/browser/rank'
 import { LINK_PREVIEW_BRIDGE, LINK_PREVIEW_SCRIPT, READER_TOGGLE_SCRIPT } from '../functions/browser/reader'
 import { createSessionClient, diffSession } from '../functions/browser/session'
 import { archiveAfterMs, readSettings } from '../functions/browser/settings'
-import { addFavorite, autoArchive, childrenOf, clearToday, closeTab, createState, duplicateTab, leaveSplit, moveItem, newId, openTab, pinTab, renameItem, reopenClosed, rows, selectTab, splitOf, splitTabs, swapSplitPanes, switchSpace, tabOrder, tidyToday, unpinTab, updateItem, updateSpace } from '../functions/browser/sidebar'
+import { addFavorite, autoArchive, childrenOf, clearToday, closeTab, createState, duplicateTab, filterRows, leaveSplit, moveItem, newId, openTab, pinTab, renameItem, reopenClosed, resetTab, rows, selectTab, splitOf, splitTabs, swapSplitPanes, switchSpace, tabOrder, tidyToday, unpinTab, updateItem, updateSpace } from '../functions/browser/sidebar'
 import { createSitesClient, decide, permissionWords, remember, settingsFor, siteKey, stepZoom, unblockedHosts } from '../functions/browser/sites'
 import { createSuggestionClient } from '../functions/browser/suggestions'
 import { THEME_PRESETS, themeFromColors } from '../functions/browser/theme'
@@ -69,6 +71,11 @@ const palette = derived(() => space().theme[scheme()])
 const favorites = derived(() => rows(browser(), 'favorites'))
 const pinned = derived(() => rows(browser(), 'pinned'))
 const today = derived(() => rows(browser(), 'today'))
+const tabFilterOpen = state(false)
+const tabFilter = state('')
+const filteredPinned = derived(() => filterRows(pinned(), tabFilter()))
+const filteredToday = derived(() => filterRows(today(), tabFilter()))
+const shortcutsOpen = state(false)
 const shownId = derived(() => browser().selected[browser().activeSpace] ?? null)
 const shownTab = derived(() => (shownId() ? browser().items[shownId()] : null))
 // A tab in a split view shows beside the others; the one picked last is the one the toolbar drives.
@@ -160,7 +167,7 @@ const findText = state('')
 const findFound = state(true)
 // The downloads popover over the sidebar's footer.
 const downloadsOpen = state(false)
-const activeDownloads = derived(() => downloadList().filter(download => download.state === 'started').length)
+const activeDownloads = derived(() => downloadList().filter(download => download.state === 'started' || download.state === 'scanning').length)
 // Peek: a link out of a pinned tab or favorite, over the page.
 const peek = state(null)
 // Boosts: each site's own CSS, JS and zapped elements.
@@ -179,8 +186,13 @@ const boostEditor = state(false)
 const zapping = state(false)
 const libraryClient = createLibraryClient({ base: craft.app.url || '' })
 
-// Dia-style AI Assistant side panel + Skills + multi-tab context.
+// Buddy AI side panel + Skills + multi-tab context, plus per-Space Notes.
 const aiClient = createAiClient({ base: craft.app.url || '' })
+const notesClient = createNotesClient({ base: craft.app.url || '' })
+const spaceNotes = state({})
+const notesOpen = state(false)
+const currentNoteBody = derived(() => spaceNotes()[space().id]?.body || '')
+let noteSaveTimer = null
 const aiOpen = state(false)
 const aiInput = state('')
 const aiBusy = state(false)
@@ -248,10 +260,10 @@ const results = derived(() => {
     lead.push({
       kind: 'ai',
       id: 'ask-ai-prompt',
-      title: 'Ask AI: “' + aiOffer.prompt + '”',
-      subtitle: shownTab() ? 'With ' + titleOf(shownTab()) : 'Open AI Assistant',
+      title: 'Ask Buddy: “' + aiOffer.prompt + '”',
+      subtitle: shownTab() ? 'With ' + titleOf(shownTab()) : 'Open Buddy',
       prompt: aiOffer.prompt,
-      detail: 'Ask AI',
+      detail: 'Ask Buddy',
       symbol: 'sparkles',
     })
   }
@@ -395,6 +407,7 @@ function sidebarItem(row, section) {
     active: isShowing(row),
     strong: item.kind === 'folder',
     sleeping: tab && !isShowing(row) && !pages.has(item.id),
+    drifted: Boolean(tab && item.savedUrl && item.url && item.url !== item.savedUrl),
     audible: Boolean(info && info.audible),
     audioMuted: Boolean(info && info.muted),
     badge: folderCount > 0 ? String(folderCount) : '',
@@ -442,6 +455,7 @@ const commandResults = derived(() => results().map(result => ({
   image: result.icon || '',
   symbol: result.symbol || '',
   detail: result.detail || (result.kind === 'tab' || result.kind === 'pinned' ? (result.spaceName ? result.spaceName + ' · Switch' : 'Switch to Tab') : result.kind === 'action' ? 'Action' : ''),
+  shortcut: result.kind === 'action' ? actionShortcut(result.id) : '',
 })))
 const spaceItems = derived(() => browser().spaces.map(each => ({
   id: each.id,
@@ -462,10 +476,19 @@ function titleOf(item) { return item.name || displayTitle(item.title, item.url) 
 function rowTitle(row) { return row.panes ? row.panes.map(titleOf).join('  |  ') : titleOf(row.item) }
 function isSplitRow(row) { return Boolean(row.panes) }
 
-function newTab(url, background = false) {
-  apply(openTab(browser(), { url, background }).state)
+function newTab(url, background = false, targetSpace = undefined) {
+  apply(openTab(browser(), { url, background, ...(targetSpace ? { space: targetSpace } : {}) }).state)
 }
 function show(id) { apply(selectTab(browser(), id)) }
+function selectPinnedOrFavorite(item) {
+  if (item.kind === 'folder') return apply(updateItem(browser(), item.id, { collapsed: !item.collapsed }))
+  if (item.id === shownId() && item.savedUrl && item.url && item.url !== item.savedUrl) {
+    apply(resetTab(browser(), item.id))
+    web.navigate(item.id, item.savedUrl)
+    return showNotice('Returned to pinned address')
+  }
+  show(item.id)
+}
 function close(id) {
   const result = closeTab(browser(), id)
   apply(result.state)
@@ -496,6 +519,20 @@ async function toggleMute(tabId) {
   const existing = pageState()[id] || { tab: id }
   pageState.set({ ...pageState(), [id]: { ...existing, muted: Boolean(next), audible: next ? false : existing.audible } })
   showNotice(next ? 'Tab muted' : 'Tab unmuted')
+}
+
+async function muteOtherTabs() {
+  if (!web.setMuted) return
+  const currentId = shownId()
+  const candidates = Object.values(pageState()).filter(page => page.tab !== currentId && page.audible && !page.muted)
+  if (!candidates.length) return showNotice('No other tabs playing audio')
+  const updated = { ...pageState() }
+  for (const page of candidates) {
+    await web.setMuted(page.tab, true).catch(() => {})
+    updated[page.tab] = { ...page, muted: true, audible: false }
+  }
+  pageState.set(updated)
+  showNotice('Muted ' + candidates.length + (candidates.length === 1 ? ' other tab' : ' other tabs'))
 }
 
 async function toggleReader(tabId) {
@@ -536,9 +573,10 @@ async function openNavHistory(direction) {
   if (chosen && web.goToHistory) web.goToHistory(id, Number(chosen)).catch(() => {})
 }
 
-// Dia AI Assistant actions
+// Buddy AI assistant + Space Notes actions
 function openAiPanel(initialPrompt, attachTabId) {
   aiOpen.set(true)
+  notesOpen.set(false)
   siteControls.set(false)
   if (attachTabId && attachTabId !== shownId() && !aiAttachedIds().includes(attachTabId)) {
     aiAttachedIds.set([...aiAttachedIds(), attachTabId])
@@ -547,6 +585,43 @@ function openAiPanel(initialPrompt, attachTabId) {
     aiInput.set(initialPrompt)
     sendAiPrompt(initialPrompt)
   }
+}
+function toggleNotesPanel() {
+  const next = !notesOpen()
+  notesOpen.set(next)
+  if (next) {
+    aiOpen.set(false)
+    siteControls.set(false)
+  }
+}
+function editSpaceNote(body) {
+  const id = space().id
+  const updated = { spaceId: id, body, updatedAt: Date.now() }
+  spaceNotes.set({ ...spaceNotes(), [id]: updated })
+  clearTimeout(noteSaveTimer)
+  noteSaveTimer = setTimeout(() => { if (!isPrivate) notesClient.save(updated) }, 350)
+}
+function appendToSpaceNote(text, source) {
+  const clip = formatNoteClip(text, source)
+  if (!clip) return
+  const existing = currentNoteBody().trimEnd()
+  editSpaceNote(existing ? existing + clip : clip.trimStart())
+  showNotice('Saved to ' + space().name + ' Notes')
+}
+async function clipSelectionToNote() {
+  const id = shownId()
+  if (!id) return showNotice('Open a page first')
+  const selected = await web.evaluate(id, 'window.getSelection ? String(window.getSelection() || "").trim() : ""', { isolated: true }).catch(() => '')
+  if (typeof selected !== 'string' || !selected.trim()) return showNotice('Select text on the page to clip')
+  const tab = shownTab()
+  appendToSpaceNote(selected, tab ? { title: titleOf(tab), url: tab.url } : undefined)
+}
+async function askBuddySelection() {
+  const id = shownId()
+  if (!id) return openAiPanel()
+  const selected = await web.evaluate(id, 'window.getSelection ? String(window.getSelection() || "").trim() : ""', { isolated: true }).catch(() => '')
+  if (typeof selected !== 'string' || !selected.trim()) return openAiPanel()
+  openAiPanel('Explain this selected text:\n\n' + selected.slice(0, 2000))
 }
 async function openAttachTabMenu() {
   const attached = new Set(aiContextTabs().map(tab => tab.id))
@@ -693,6 +768,7 @@ async function openRowMenu(item) {
   if (effect && effect.kind === 'copy') copyCurrentUrl(effect.text)
   if (effect && effect.kind === 'rename') startRename(effect.id)
   if (effect && effect.kind === 'close') close(effect.id)
+  if (effect && effect.kind === 'released') pages.release(effect.ids)
   if (effect && effect.kind === 'mute') toggleMute(effect.id)
   if (effect && effect.kind === 'ask-ai') openAiPanel('', effect.id)
   if (effect && effect.kind === 'save-pdf') savePagePdf(effect.id)
@@ -790,9 +866,16 @@ function showAllDownloads() {
   openLibrary('downloads')
 }
 
-/** A link another app opened (this browser being the default): a small window above the rest, or a Today tab. */
+/** A link another app opened (this browser being the default): Air Traffic Control space, a small window, or a Today tab. */
 function openExternal(url) {
   if (isPrivate || typeof url !== 'string' || !url) return
+  const routedSpace = routeUrlToSpace(url, settings().airTraffic, browser().spaces)
+  if (routedSpace) {
+    const target = browser().spaces.find(each => each.id === routedSpace)
+    newTab(url, false, routedSpace)
+    if (target) showNotice('Opened in ' + target.name + ' (Air Traffic Control)')
+    return
+  }
   if (settings().littleWindowForLinks) return openLittle(url)
   newTab(url)
 }
@@ -856,6 +939,8 @@ function applySettings(next) {
   settings.set(next)
   if (before.blocking !== next.blocking || before.cookieConsent !== next.cookieConsent)
     blocker.setEnabled(next.blocking, { cookieConsent: next.cookieConsent }).catch(() => {})
+  if (before.scanDownloads !== next.scanDownloads)
+    web.scanDownloads?.(next.scanDownloads)?.catch?.(() => {})
   if (before.linkPreview !== next.linkPreview) {
     if (!next.linkPreview) hoveredLink.set('')
     syncUserScripts()
@@ -1035,6 +1120,8 @@ function openFromLibrary(entry) {
   else if (section === 'downloads' && entry.state === 'finished') web.openDownload(entry.path).catch(() => {})
 }
 function downloadDetail(download) {
+  if (download.state === 'scanning') return 'Scanning with Guardian…'
+  if (download.state === 'blocked') return 'Blocked · ' + (download.reason || 'Threat detected')
   if (download.state === 'failed') return 'Failed'
   if (download.state === 'finished') return formatBytes(download.total || download.received)
   const fraction = downloadFraction(download)
@@ -1076,10 +1163,28 @@ const commands = {
     peeking.set(false)
     craft.storage.setSync('browser.sidebarOpen', sidebarOpen())
   },
-  'ask-ai': () => aiOpen.set(!aiOpen()),
+  'ask-ai': () => {
+    const next = !aiOpen()
+    aiOpen.set(next)
+    if (next) notesOpen.set(false)
+  },
+  'ask-buddy-selection': () => askBuddySelection(),
+  'space-notes': () => toggleNotesPanel(),
+  'filter-tabs': () => {
+    if (tabFilterOpen()) {
+      tabFilterOpen.set(false)
+      tabFilter.set('')
+    }
+    else {
+      if (!sidebarOpen()) sidebarOpen.set(true)
+      tabFilterOpen.set(true)
+    }
+  },
+  'shortcuts': () => shortcutsOpen.set(!shortcutsOpen()),
   'reader-mode': () => toggleReader(shownId()),
   'duplicate-tab': () => shownId() && apply(duplicateTab(browser(), shownId()).state),
   'mute-tab': () => toggleMute(shownId()),
+  'mute-others': () => muteOtherTabs(),
   'swap-split': () => shownId() && apply(swapSplitPanes(browser(), shownId())),
   'save-pdf': () => savePagePdf(shownId()),
   'new-space': () => spaceAction(addSpace(browser())),
@@ -1135,12 +1240,15 @@ const commands = {
     if (zapping()) return stopZap()
     if (boostEditor()) return boostEditor.set(false)
     if (peek()) return closePeek()
+    if (shortcutsOpen()) return shortcutsOpen.set(false)
     if (siteControls()) return siteControls.set(false)
     if (downloadsOpen()) return downloadsOpen.set(false)
     if (finding()) return closeFind()
+    if (tabFilterOpen()) { tabFilterOpen.set(false); return tabFilter.set('') }
     if (renaming()) return renaming.set(null)
     if (renamingSpace()) return renamingSpace.set(null)
     if (library()) return library.set(null)
+    if (notesOpen()) return notesOpen.set(false)
     if (aiOpen()) return aiOpen.set(false)
     splitting = null
     if (commanding()) commanding.set(null)
@@ -1193,12 +1301,19 @@ onMount(() => {
   })
   web.on('favicon', event => apply(updateItem(browser(), event.tab, { icon: event.url })))
   web.on('open', (event) => {
-    if (settings().peekLinks && shouldPeek(browser(), event.tab, event.url)) return openPeek(event.url, event.child)
+    if (event.reason === 'peek' || event.shift || (settings().peekLinks && shouldPeek(browser(), event.tab, event.url))) {
+      return openPeek(event.url, event.child)
+    }
+    const routedSpace = !isPrivate ? routeUrlToSpace(event.url, settings().airTraffic, browser().spaces) : null
     if (event.child) {
-      apply(openTab(browser(), { url: event.url, id: event.child }).state)
+      apply(openTab(browser(), { url: event.url, id: event.child, ...(routedSpace ? { space: routedSpace } : {}) }).state)
       pages.adopt(event.child)
     }
-    else newTab(event.url, event.background)
+    else newTab(event.url, event.background, routedSpace || undefined)
+    if (routedSpace && routedSpace !== browser().activeSpace) {
+      const target = browser().spaces.find(each => each.id === routedSpace)
+      if (target) showNotice('Routed to ' + target.name + ' (Air Traffic Control)')
+    }
   })
   web.on('close', (event) => {
     newPageFor(event.tab)
@@ -1226,6 +1341,14 @@ onMount(() => {
     liveDownloads.set({ ...liveDownloads(), [event.id]: next })
     // Progress stays in the window; the agent keeps where it started and how it ended.
     if (event.state !== 'progress') libraryClient.recordDownload(next)
+    if (event.state === 'scanning' && event.partialPath) {
+      libraryClient.scanDownload({ id: event.id, partialPath: event.partialPath, name: next.name, url: next.url })
+        .then((verdict) => {
+          web.answerDownload?.(event.id, verdict.verdict, verdict.reason)?.catch?.(() => {})
+          if (verdict.verdict === 'block') showNotice('Blocked infected download: ' + (next.name || 'file'), { ms: 5000 })
+        })
+        .catch(() => web.answerDownload?.(event.id, 'allow')?.catch?.(() => {}))
+    }
   })
   // Today's tabs left alone longer than the setting go to the archive.
   setInterval(() => {
@@ -1245,11 +1368,13 @@ onMount(() => {
     if (sleepy.length) pages.release(sleepy)
   }, 60_000)
   restore()
+  web.scanDownloads?.(settings().scanDownloads)?.catch?.(() => {})
   // Settings before the blocker, so allowed sites are allowed from the first page.
-  Promise.all([sitesClient.all(), boostClient.all(), aiClient.skills()]).then(async ([all, saved, savedSkills]) => {
+  Promise.all([sitesClient.all(), boostClient.all(), aiClient.skills(), notesClient.all()]).then(async ([all, saved, savedSkills, savedNotes]) => {
     sites.set(all)
     boosts.set(saved)
     customSkills.set(savedSkills)
+    spaceNotes.set(savedNotes)
     await syncUserScripts()
     await blocker.allow(unblockedHosts(all))
     if (settings().blocking) blocking.set((await blocker.sync({ cookieConsent: settings().cookieConsent })).lists > 0)
@@ -1268,9 +1393,9 @@ onMount(() => {
       <Button :symbol="shownPage()?.loading ? 'xmark' : 'arrow.clockwise'" variant="toolbar" iconOnly :tooltip="shownPage()?.loading ? 'Stop Loading' : 'Reload (⌘R)'" class="ml-[2px] h-[32px] w-[32px]" :style="textStyle()" testID="reload" @click="shownPage()?.loading ? web.stop(shownId()) : commands.reload()" />
     </View>
 
-    <AddressField :text="shownTab() ? displayHost(shownTab().url) : ''" :secure="Boolean(shownPage() && shownPage().secure)" :controls="Boolean(shownSite())" :copied="copiedUrl()" :badge="addressBadge()" :ask="Boolean(shownTab())" :tint="palette().foreground" :fill="fieldFill()" @open="openCommand('address')" @copylink="commands['copy-url']()" @controls="commands['site-controls']()" @ask="openAiPanel()" />
+    <AddressField :text="shownTab() ? displayHost(shownTab().url) : ''" :secure="Boolean(shownPage() && shownPage().secure)" :controls="Boolean(shownSite())" :copied="copiedUrl()" :badge="addressBadge()" :ask="Boolean(shownTab())" ask-tooltip="Ask Buddy (⌘E)" :tint="palette().foreground" :fill="fieldFill()" @open="openCommand('address')" @copylink="commands['copy-url']()" @controls="commands['site-controls']()" @ask="openAiPanel()" />
 
-    <TileGrid :if="!isPrivate && favorites().length" class="mt-[8px]" :items="favoriteTiles()" :tint="palette().foreground" :fill="fieldFill()" :active-fill="palette().selected" @select="show($event)" @menu="openRowMenu(browser().items[$event])" @drop="dropOnFavorites($event)" @imageerror="iconFailed($event)" />
+    <TileGrid :if="!isPrivate && favorites().length" class="mt-[8px]" :items="favoriteTiles()" :tint="palette().foreground" :fill="fieldFill()" :active-fill="palette().selected" @select="selectPinnedOrFavorite(browser().items[$event])" @menu="openRowMenu(browser().items[$event])" @drop="dropOnFavorites($event)" @imageerror="iconFailed($event)" />
     <View :if="!isPrivate && !favorites().length" class="items-center justify-center mt-[8px] h-[64px] rounded-[12px]" :style="{ borderWidth: 1, borderColor: palette().foreground + '26' }" @drop="dropOnFavorites($event)">
       <Text class="font-semibold text-[12px]" :style="{ color: palette().foreground, opacity: 0.55 }">Drag to add Favorites</Text>
     </View>
@@ -1283,22 +1408,30 @@ onMount(() => {
       <Text :if="renamingSpace() !== space().id" class="flex-1 font-semibold text-[14px]" :style="{ color: palette().foreground, opacity: 0.55 }" :numberOfLines="1">{{ space().name }}</Text>
       <TextInput :if="renamingSpace() === space().id" class="flex-1 font-semibold text-[14px]" :bordered="false" :value="spaceText()" autofocus select-text-on-focus testID="rename-space" @input="spaceText.set(textOf($event))" @submit="finishSpaceRename()" @blur="finishSpaceRename()" />
       <Text :if="!isPrivate && space().profile !== 'default' && renamingSpace() !== space().id" class="px-[6px] py-[2px] font-semibold text-[10px] rounded-[5px]" :style="{ color: palette().foreground, opacity: 0.65, backgroundColor: fieldFill() }">{{ profileName(space().profile) }}</Text>
+      <Button :if="renamingSpace() !== space().id" symbol="magnifyingglass" variant="ghost" iconOnly tooltip="Filter Tabs (⌘⇧F)" class="h-[24px] w-[24px]" :style="{ color: tabFilterOpen() ? ui().accent : palette().foreground, opacity: tabFilterOpen() ? 1 : 0.45 }" testID="filter-tabs-btn" @click="commands['filter-tabs']()" />
     </Pressable>
 
+    <View :if="tabFilterOpen()" class="flex-row gap-[4px] items-center mb-[4px] px-[8px] h-[30px] rounded-[8px]" :style="{ backgroundColor: fieldFill() }" testID="sidebar-filter-bar">
+      <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" :style="{ color: palette().foreground, opacity: 0.55 }" />
+      <TextInput class="flex-1 text-[12px]" :bordered="false" :value="tabFilter()" autofocus placeholder="Filter tabs…" testID="sidebar-filter" @input="tabFilter.set(textOf($event))" />
+      <Button symbol="xmark.circle.fill" variant="ghost" iconOnly tooltip="Clear Filter" class="h-[20px] w-[20px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="sidebar-filter-clear" @click="tabFilter.set(''); tabFilterOpen.set(false)" />
+    </View>
+
     <ScrollView class="flex-1 pt-[3px]">
-      <SidebarRow :for="row in pinned()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'pinned')" :theme="rowTheme()" @select="row.item.kind === 'folder' ? apply(updateItem(browser(), row.item.id, { collapsed: !row.item.collapsed })) : show(row.item.id)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
+      <SidebarRow :for="row in filteredPinned()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'pinned')" :theme="rowTheme()" @select="selectPinnedOrFavorite(row.item)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
 
       <SidebarDivider :action="today().length ? 'Clear' : ''" :secondary-action="today().length >= 2 ? 'Tidy' : ''" secondary-test-id="tidy-today" :tint="palette().foreground" test-id="clear-today" @action="commands['clear-today']()" @secondary="commands['tidy-today']()" />
 
       <SidebarRow class="mb-[1px]" :item="NEW_TAB_ROW" :theme="rowTheme()" @select="openCommand('new')" />
 
-      <SidebarRow :for="row in today()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'today')" :theme="rowTheme()" @select="show(row.item.id)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
+      <SidebarRow :for="row in filteredToday()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'today')" :theme="rowTheme()" @select="show(row.item.id)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
     </ScrollView>
 
     <View class="flex-row items-center h-[34px]">
       <Button :symbol="activeDownloads() ? 'arrow.down.circle.fill' : 'archivebox'" variant="ghost" iconOnly :tooltip="activeDownloads() ? 'Downloads' : 'Library (⌘⇧L)'" class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="downloads" @click="activeDownloads() ? commands.downloads() : commands.library()" />
       <SpaceSwitcher class="flex-1" :items="spaceItems()" :active="space().id" :tint="palette().foreground" @select="apply(switchSpace(browser(), $event))" @menu="openSpaceMenu($event)" />
-      <Button symbol="sparkles" variant="ghost" iconOnly tooltip="Ask AI (⌘E)" class="h-[32px] w-[32px]" :style="{ color: aiOpen() ? ui().accent : palette().foreground, opacity: aiOpen() ? 1 : 0.55 }" testID="ask-ai-btn" @click="commands['ask-ai']()" />
+      <Button symbol="note.text" variant="ghost" iconOnly tooltip="Space Notes (⌘⇧E)" class="h-[32px] w-[32px]" :style="{ color: notesOpen() ? ui().accent : palette().foreground, opacity: notesOpen() ? 1 : 0.55 }" testID="space-notes-btn" @click="commands['space-notes']()" />
+      <Button symbol="sparkles" variant="ghost" iconOnly tooltip="Ask Buddy (⌘E)" class="h-[32px] w-[32px]" :style="{ color: aiOpen() ? ui().accent : palette().foreground, opacity: aiOpen() ? 1 : 0.55 }" testID="ask-ai-btn" @click="commands['ask-ai']()" />
       <Button :if="!isPrivate" symbol="plus" variant="ghost" iconOnly tooltip="New Space" class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="add-space" @click="commands['new-space']()" />
     </View>
   </View>
@@ -1309,11 +1442,12 @@ onMount(() => {
         <WebView :if="shownId() && !elsewhereTabs().has(shownId()) && !shownError()" :tab="shownId()" class="flex-1" testID="content" />
         <View :if="!shownId()" class="flex-1 gap-[18px] items-center justify-center p-[36px]" testID="empty-state">
           <Text class="font-bold text-[26px]" :style="{ color: ui().ink }">{{ space().name }}</Text>
-          <Text class="text-[14px]" :style="{ color: ui().muted }">Press ⌘T to jump anywhere, or ⌘E to ask AI about your tabs.</Text>
+          <Text class="text-[14px]" :style="{ color: ui().muted }">Press ⌘T to jump anywhere, ⌘E to Ask Buddy, or ⌘⇧E for Space Notes.</Text>
           <View class="flex-row gap-[10px] pt-[4px]">
             <Button title="New Tab (⌘T)" variant="primary" testID="empty-new-tab" @click="openCommand('new')" />
-            <Button title="Ask AI (⌘E)" variant="secondary" testID="empty-ask-ai" @click="openAiPanel()" />
-            <Button title="Library" variant="ghost" testID="empty-library" @click="openLibrary('archive')" />
+            <Button title="Ask Buddy (⌘E)" variant="secondary" testID="empty-ask-ai" @click="openAiPanel()" />
+            <Button title="Space Notes" variant="ghost" testID="empty-notes" @click="toggleNotesPanel()" />
+            <Button title="Shortcuts (⌘/)" variant="ghost" testID="empty-shortcuts" @click="shortcutsOpen.set(true)" />
           </View>
         </View>
         <View :if="shownId() && !elsewhereTabs().has(shownId()) && shownError()" class="flex-1 gap-[12px] items-center justify-center p-[36px]" testID="page-error">
@@ -1356,12 +1490,13 @@ onMount(() => {
     <View :if="aiOpen()" class="overflow-hidden w-[360px] rounded-[10px] shadow-md" :style="{ backgroundColor: ui().card, borderWidth: 1, borderColor: ui().border }" testID="ai-panel">
       <View class="flex-row gap-[8px] items-center px-[12px] h-[42px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
         <Icon symbol="sparkles" class="h-[15px] w-[15px]" :style="{ color: ui().accent }" />
-        <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Ask AI</Text>
+        <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Ask Buddy</Text>
         <Text class="px-[6px] py-[2px] font-semibold text-[10px] rounded-[5px]" :style="{ color: ui().muted, backgroundColor: ui().subtleFill }">{{ aiProviderLabel() }}</Text>
         <View class="flex-1"></View>
-        <Button symbol="gearshape" variant="ghost" iconOnly tooltip="AI Settings" :style="{ color: ui().muted }" testID="ai-settings" @click="openSettings()" />
+        <Button symbol="text.quote" variant="ghost" iconOnly tooltip="Ask Buddy About Selection" :style="{ color: ui().muted }" testID="ai-selection" @click="askBuddySelection()" />
+        <Button symbol="gearshape" variant="ghost" iconOnly tooltip="Buddy Settings" :style="{ color: ui().muted }" testID="ai-settings" @click="openSettings()" />
         <Button symbol="square.and.pencil" variant="ghost" iconOnly tooltip="New Chat" :style="{ color: ui().muted }" testID="ai-new" @click="aiMessages.set([]); aiAttachedIds.set([])" />
-        <Button symbol="xmark" variant="ghost" iconOnly tooltip="Close AI (⌘E)" :style="{ color: ui().muted }" testID="ai-close" @click="aiOpen.set(false)" />
+        <Button symbol="xmark" variant="ghost" iconOnly tooltip="Close Buddy (⌘E)" :style="{ color: ui().muted }" testID="ai-close" @click="aiOpen.set(false)" />
       </View>
 
       <View class="flex-row flex-wrap gap-[6px] items-center px-[12px] py-[8px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
@@ -1400,24 +1535,40 @@ onMount(() => {
       <ScrollView class="flex-1 p-[12px]" auto-scroll-bottom>
         <View :if="!aiMessages().length" class="gap-[8px] items-center px-[12px] py-[28px]">
           <Icon symbol="sparkles" class="h-[22px] w-[22px]" :style="{ color: ui().accent }" />
-          <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Chat with your tabs</Text>
-          <Text class="text-[12px] text-center" :style="{ color: ui().muted }">Ask anything about this page, type /summarize to run a Skill, or mention another open tab with @name.</Text>
+          <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Chat with Buddy</Text>
+          <Text class="text-[12px] text-center" :style="{ color: ui().muted }">Ask Buddy anything about this page, run /summarize or a custom Skill, or @mention another open tab.</Text>
         </View>
         <View class="gap-[10px]">
           <View :for="msg in aiMessages()" :key="msg.id" class="gap-[4px] p-[10px] rounded-[10px]" :style="{ backgroundColor: msg.role === 'user' ? ui().accent : ui().cardAlt }">
             <View class="flex-row items-center">
-              <Text class="flex-1 font-semibold text-[10px]" :style="{ color: msg.role === 'user' ? '#ffffffcc' : ui().muted }">{{ msg.role === 'user' ? (msg.skill ? 'You · ' + msg.skill : 'You') : 'Assistant' }}</Text>
+              <Text class="flex-1 font-semibold text-[10px]" :style="{ color: msg.role === 'user' ? '#ffffffcc' : ui().muted }">{{ msg.role === 'user' ? (msg.skill ? 'You · ' + msg.skill : 'You') : 'Buddy' }}</Text>
+              <Button :if="msg.role === 'assistant'" symbol="note.text.badge.plus" variant="ghost" iconOnly tooltip="Save to Space Note" class="text-[10px]" :style="{ color: ui().muted }" @click="appendToSpaceNote(msg.text, shownTab() ? { title: 'Buddy · ' + titleOf(shownTab()), url: shownTab().url } : { title: 'Buddy' })" />
               <Button :if="msg.role === 'assistant'" symbol="doc.on.doc" variant="ghost" iconOnly tooltip="Copy Answer" class="text-[10px]" :style="{ color: ui().muted }" @click="craft.clipboard && craft.clipboard.setString(msg.text); showNotice('Copied reply')" />
             </View>
             <Text class="text-[13px]" :style="{ color: msg.role === 'user' ? '#ffffff' : ui().ink }">{{ msg.text }}</Text>
           </View>
-          <Text :if="aiBusy()" class="px-[4px] text-[12px]" :style="{ color: ui().muted }">Thinking…</Text>
+          <Text :if="aiBusy()" class="px-[4px] text-[12px]" :style="{ color: ui().muted }">Buddy is thinking…</Text>
         </View>
       </ScrollView>
 
       <View class="flex-row gap-[6px] items-center p-[10px]" :style="{ borderTopWidth: 1, borderColor: ui().border }">
-        <TextInput class="flex-1 px-[8px] h-[34px] text-[13px]" :value="aiInput()" placeholder="Ask about this page, /skill, or @tab…" testID="ai-input" @input="aiInput.set(textOf($event))" @submit="sendAiPrompt()" />
+        <TextInput class="flex-1 px-[8px] h-[34px] text-[13px]" :value="aiInput()" placeholder="Ask Buddy about this page, /skill, or @tab…" testID="ai-input" @input="aiInput.set(textOf($event))" @submit="sendAiPrompt()" />
         <Button symbol="arrow.up.circle.fill" variant="primary" iconOnly tooltip="Send" :disabled="aiBusy() || !aiInput().trim()" testID="ai-send" @click="sendAiPrompt()" />
+      </View>
+    </View>
+
+    <View :if="notesOpen()" class="overflow-hidden w-[360px] rounded-[10px] shadow-md" :style="{ backgroundColor: ui().card, borderWidth: 1, borderColor: ui().border }" testID="space-notes-panel">
+      <View class="flex-row gap-[8px] items-center px-[12px] h-[42px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
+        <Icon symbol="note.text" class="h-[15px] w-[15px]" :style="{ color: ui().accent }" />
+        <Text class="flex-1 font-semibold text-[14px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ space().name + ' Notes' }}</Text>
+        <Button symbol="scissors" variant="ghost" iconOnly tooltip="Clip Page Selection" :style="{ color: ui().muted }" testID="notes-clip" @click="clipSelectionToNote()" />
+        <Button symbol="sparkles" variant="ghost" iconOnly tooltip="Ask Buddy About Note" :style="{ color: ui().muted }" testID="notes-ask-buddy" @click="currentNoteBody().trim() ? openAiPanel('Summarize and organize these notes:\n\n' + currentNoteBody().slice(0, 3000)) : openAiPanel()" />
+        <Button symbol="xmark" variant="ghost" iconOnly tooltip="Close Notes (⌘⇧E)" :style="{ color: ui().muted }" testID="notes-close" @click="notesOpen.set(false)" />
+      </View>
+      <TextInput multiline class="flex-1 p-[12px] text-[13px]" :bordered="false" :value="currentNoteBody()" placeholder="Jot notes, links, or clipped quotes for this Space…&#10;&#10;Saved automatically per Space." testID="space-notes-input" @input="editSpaceNote(textOf($event))" />
+      <View class="flex-row gap-[8px] items-center px-[12px] h-[36px]" :style="{ borderTopWidth: 1, borderColor: ui().border }">
+        <Text class="flex-1 text-[11px]" :style="{ color: ui().muted }">{{ currentNoteBody().length ? currentNoteBody().length + ' chars · Saved' : 'Per-Space scratchpad' }}</Text>
+        <Button :if="currentNoteBody().trim()" title="Copy" variant="ghost" testID="notes-copy" @click="craft.clipboard && craft.clipboard.setString(currentNoteBody()); showNotice('Copied note')" />
       </View>
     </View>
   </View>
@@ -1520,15 +1671,15 @@ onMount(() => {
     <Text :if="!downloadList().length" class="py-[16px] text-[12px] text-center" :style="{ color: ui().muted }">Files you download show up here.</Text>
     <Pressable :for="download in downloadList().slice(0, 6)" :key="download.id" class="gap-[4px] px-[6px] py-[6px] rounded-[8px]" :testID="'download-' + download.id" @press="download.state === 'finished' ? web.openDownload(download.path).catch(() => {}) : null">
       <View class="flex-row gap-[8px] items-center">
-        <Icon :symbol="download.state === 'failed' ? 'exclamationmark.circle' : 'doc'" class="h-[14px] w-[14px]" :style="{ color: ui().muted }" />
-        <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ download.name || download.url }}</Text>
+        <Icon :symbol="download.state === 'blocked' ? 'shield.slash.fill' : download.state === 'scanning' ? 'shield.lefthalf.filled' : download.state === 'failed' ? 'exclamationmark.circle' : 'doc'" class="h-[14px] w-[14px]" :style="{ color: download.state === 'blocked' ? '#e5484d' : download.state === 'scanning' ? ui().accent : ui().muted }" />
+        <Text class="flex-1 text-[13px]" :style="{ color: download.state === 'blocked' ? '#e5484d' : ui().ink }" :numberOfLines="1">{{ download.name || download.url }}</Text>
         <Button :if="download.state === 'started'" symbol="xmark.circle" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'cancel-' + download.id" @click="web.cancelDownload(download.id).catch(() => {})" />
         <Button :if="download.state === 'finished'" symbol="magnifyingglass" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'show-' + download.id" @click="web.revealDownload(download.path).catch(() => {})" />
       </View>
-      <View :if="download.state === 'started'" class="overflow-hidden h-[3px] rounded-full" :style="{ backgroundColor: ui().subtleFill }">
-        <View class="h-[3px] bg-[#3b5bfd]" :style="{ width: ((downloadFraction(download) ?? 0.1) * 100) + '%' }"></View>
+      <View :if="download.state === 'started' || download.state === 'scanning'" class="overflow-hidden h-[3px] rounded-full" :style="{ backgroundColor: ui().subtleFill }">
+        <View class="h-[3px] bg-[#3b5bfd]" :style="{ width: (download.state === 'scanning' ? 100 : (downloadFraction(download) ?? 0.1) * 100) + '%' }"></View>
       </View>
-      <Text class="text-[11px]" :style="{ color: ui().muted }">{{ downloadDetail(download) }}</Text>
+      <Text class="text-[11px]" :style="{ color: download.state === 'blocked' ? '#e5484d' : ui().muted }" :numberOfLines="2">{{ downloadDetail(download) }}</Text>
     </Pressable>
   </FloatingPanel>
 
@@ -1590,14 +1741,35 @@ onMount(() => {
         <View :for="group in libraryGroups()" :key="group.label" class="gap-[2px] pb-[10px]">
           <Text class="px-[8px] py-[4px] font-semibold text-[11px]" :style="{ color: ui().muted }">{{ group.label }}</Text>
           <Pressable :for="entry in group.entries" :key="entry.id || entry.url" class="flex-row gap-[10px] items-center px-[8px] h-[40px] rounded-[8px]" :testID="'entry-' + (entry.id || entry.url)" @press="openFromLibrary(entry)">
-            <Icon :symbol="library() === 'downloads' ? 'arrow.down.circle' : library() === 'archive' ? 'archivebox' : 'clock'" class="h-[16px] w-[16px]" :style="{ color: ui().muted }" />
+            <Icon :symbol="library() === 'downloads' ? (entry.state === 'blocked' ? 'shield.slash.fill' : entry.state === 'scanning' ? 'shield.lefthalf.filled' : 'arrow.down.circle') : library() === 'archive' ? 'archivebox' : 'clock'" class="h-[16px] w-[16px]" :style="{ color: library() === 'downloads' && entry.state === 'blocked' ? '#e5484d' : ui().muted }" />
             <View class="flex-1">
-              <Text class="text-[13px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ entryTitle(entry) }}</Text>
-              <Text class="text-[11px]" :style="{ color: ui().muted }" :numberOfLines="1">{{ entryDetail(entry) }}</Text>
+              <Text class="text-[13px]" :style="{ color: library() === 'downloads' && entry.state === 'blocked' ? '#e5484d' : ui().ink }" :numberOfLines="1">{{ entryTitle(entry) }}</Text>
+              <Text class="text-[11px]" :style="{ color: library() === 'downloads' && entry.state === 'blocked' ? '#e5484d' : ui().muted }" :numberOfLines="1">{{ entryDetail(entry) }}</Text>
             </View>
-            <Button :if="library() === 'downloads' && entry.path" symbol="magnifyingglass" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'reveal-' + entry.id" @click="web.revealDownload(entry.path).catch(() => {})" />
+            <Button :if="library() === 'downloads' && entry.state === 'finished' && entry.path" symbol="magnifyingglass" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'reveal-' + entry.id" @click="web.revealDownload(entry.path).catch(() => {})" />
             <Button :if="library() === 'history'" symbol="trash" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'forget-' + entry.url" @click="libraryClient.forgetPage(entry.url).then(() => visitedPages.set(visitedPages().filter(page => page.url !== entry.url)))" />
           </Pressable>
+        </View>
+      </ScrollView>
+    </View>
+  </Pressable>
+
+  <Pressable :if="shortcutsOpen()" class="absolute bottom-0 left-0 right-0 top-0 z-40 items-center justify-center bg-black/25" testID="shortcuts-backdrop" @press="shortcutsOpen.set(false)">
+    <View class="overflow-hidden gap-[12px] p-[18px] h-[540px] w-[660px] rounded-[16px] shadow-2xl" material="hud" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }" testID="shortcuts-modal">
+      <View class="flex-row gap-[8px] items-center">
+        <Icon symbol="keyboard" class="h-[16px] w-[16px]" :style="{ color: ui().accent }" />
+        <Text class="flex-1 font-bold text-[16px]" :style="{ color: ui().ink }">Keyboard Shortcuts</Text>
+        <Button symbol="xmark" variant="ghost" iconOnly :style="{ color: ui().muted }" testID="close-shortcuts" @click="shortcutsOpen.set(false)" />
+      </View>
+      <ScrollView class="flex-1">
+        <View class="gap-[16px] pb-[8px]">
+          <View :for="group in SHORTCUT_GROUPS" :key="group.title" class="gap-[6px]">
+            <Text class="font-semibold text-[11px]" :style="{ color: ui().muted }">{{ group.title }}</Text>
+            <View :for="item in group.items" :key="item.keys" class="flex-row gap-[10px] items-center px-[8px] py-[5px] rounded-[7px]" :style="{ backgroundColor: ui().subtleFill }">
+              <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }">{{ item.label }}</Text>
+              <Text class="px-[7px] py-[2px] font-semibold text-[11px] rounded-[5px]" :style="{ color: ui().accent, backgroundColor: ui().card }">{{ item.keys }}</Text>
+            </View>
+          </View>
         </View>
       </ScrollView>
     </View>

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -79,19 +79,58 @@ describe.skipIf(!enabled)('the built app\'s own agent', () => {
     expect(rules.status).toBe(200)
     expect((await rules.json() as unknown[]).length).toBeGreaterThan(0)
 
-    // Dia AI chat and custom Skills endpoints also work inside the compiled app bundle.
+    // Buddy chat, Space Notes, and Guardian download scan endpoints work inside the compiled app bundle.
     const aiRes = await fetch(`${url}/api/ai/chat`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({
         prompt: 'summarize',
-        contexts: [{ tabId: 't1', title: 'Browser Test', url: 'https://example.com', text: 'Browser runs native AppKit views with WebKit tabs and built-in Dia AI summaries.' }],
-        config: { provider: 'local', model: 'extractive', apiKey: '', baseUrl: '' },
+        contexts: [{ tabId: 't1', title: 'Browser Test', url: 'https://example.com', text: 'Browser runs native AppKit views with WebKit tabs and built-in Buddy summaries.' }],
+        config: { provider: 'local', model: 'extractive', apiKey: '', baseUrl: '', instructions: '' },
       }),
     })
     expect(aiRes.status).toBe(200)
     const aiBody = await aiRes.json() as { reply: string, provider: string }
     expect(aiBody.provider).toBe('local')
     expect(aiBody.reply).toContain('Browser Test')
+
+    // Space Notes persistence
+    const saveNote = await fetch(`${url}/api/notes`, {
+      method: 'PUT',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ spaceId: 'sp-1', body: 'Packaged test note', updatedAt: 123 }),
+    })
+    expect(saveNote.status).toBe(204)
+    const notesRes = await fetch(`${url}/api/notes`, { headers: { cookie } })
+    expect(notesRes.status).toBe(200)
+    expect(((await notesRes.json()) as { data: Array<{ spaceId: string, body: string }> }).data).toEqual([
+      { spaceId: 'sp-1', body: 'Packaged test note', updatedAt: 123 },
+    ])
+
+    // Guardian download scan (clean + EICAR)
+    const downloadsDir = join(scratch, 'Downloads')
+    mkdirSync(downloadsDir, { recursive: true })
+    const cleanPart = join(downloadsDir, '.browser-dl-clean.part')
+    const eicarPart = join(downloadsDir, '.browser-dl-eicar.part')
+    writeFileSync(cleanPart, 'hello clean download')
+    writeFileSync(eicarPart, 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+
+    const cleanScan = await fetch(`${url}/api/downloads/scan`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'dl-clean', partialPath: cleanPart, name: 'clean.txt' }),
+    })
+    expect(cleanScan.status).toBe(200)
+    expect(((await cleanScan.json()) as { verdict: string }).verdict).toBe('allow')
+
+    const eicarScan = await fetch(`${url}/api/downloads/scan`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'dl-eicar', partialPath: eicarPart, name: 'eicar.com' }),
+    })
+    expect(eicarScan.status).toBe(200)
+    const eicarBody = (await eicarScan.json()) as { verdict: string, reason?: string }
+    expect(eicarBody.verdict).toBe('block')
+    expect(eicarBody.reason?.toLowerCase()).toContain('eicar')
   }, 30_000)
 })

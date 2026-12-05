@@ -6,7 +6,7 @@
  */
 
 import type { BrowserState, Item } from './sidebar'
-import { addFavorite, createFolder, createSpace, deleteSpace, duplicateTab, leaveSplit, moveItem, moveTabToSpace, pinTab, resetTab, splitOf, splitTabs, swapSplitPanes, switchSpace, ungroupFolder, unpinTab, updateSpace } from './sidebar'
+import { addFavorite, closeOtherToday, closeTodayBelow, createFolder, createSpace, deleteSpace, duplicateTab, leaveSplit, moveItem, moveTabToSpace, pinTab, resetTab, rows, splitOf, splitTabs, swapSplitPanes, switchSpace, ungroupFolder, unpinTab, updateSpace } from './sidebar'
 import { nextPreset, THEME_PRESETS, themeFromColors } from './theme'
 
 export interface MenuEntry { id?: string, title?: string, icon?: string, separator?: boolean, disabled?: boolean }
@@ -14,7 +14,7 @@ export interface MenuEntry { id?: string, title?: string, icon?: string, separat
 export type RowAction =
   | 'split' | 'leave-split' | 'swap-split' | 'separate' | 'pin' | 'unpin' | 'favorite' | 'unfavorite'
   | 'duplicate' | 'mute' | 'ask-ai' | 'save-pdf' | `move-space:${string}`
-  | 'copy-link' | 'reset' | 'rename' | 'new-folder' | 'ungroup' | 'close'
+  | 'copy-link' | 'reset' | 'rename' | 'new-folder' | 'ungroup' | 'close' | 'close-others' | 'close-below'
 
 const SEP: MenuEntry = { separator: true }
 
@@ -56,7 +56,7 @@ export function rowMenu(state: BrowserState, item: Item, shownId: string | null)
     SEP,
     { id: 'duplicate', title: 'Duplicate Tab', icon: 'plus.square.on.square', disabled: !item.url },
     { id: 'mute', title: 'Mute / Unmute Tab', icon: 'speaker.slash' },
-    { id: 'ask-ai', title: 'Ask AI About Tab', icon: 'sparkles', disabled: !item.url },
+    { id: 'ask-ai', title: 'Ask Buddy About Tab', icon: 'sparkles', disabled: !item.url },
   )
   const otherSpaces = item.section !== 'favorites' ? state.spaces.filter(space => space.id !== item.space) : []
   if (otherSpaces.length) {
@@ -65,6 +65,12 @@ export function rowMenu(state: BrowserState, item: Item, shownId: string | null)
   entries.push(SEP, { id: 'copy-link', title: 'Copy Link', icon: 'link', disabled: !item.url }, { id: 'rename', title: 'Rename…', icon: 'pencil' })
   if (item.savedUrl && item.url !== item.savedUrl) entries.push({ id: 'reset', title: 'Back to Pinned Address', icon: 'arrow.uturn.backward' })
   entries.push(SEP, { id: 'close', title: item.section === 'today' ? 'Close Tab' : 'Unload Tab', icon: 'xmark' })
+  if (item.section === 'today') {
+    const todayTabs = rows(state, 'today', item.space).flatMap(row => row.panes ?? (row.item.kind === 'tab' ? [row.item] : []))
+    const index = todayTabs.findIndex(tab => tab.id === item.id)
+    if (todayTabs.length > 1) entries.push({ id: 'close-others', title: 'Close Other Today Tabs', icon: 'xmark.circle' })
+    if (index >= 0 && index < todayTabs.length - 1) entries.push({ id: 'close-below', title: 'Close Tabs Below', icon: 'arrow.down.to.line' })
+  }
   return entries
 }
 
@@ -72,6 +78,7 @@ export type RowEffect =
   | { kind: 'copy', text: string }
   | { kind: 'rename', id: string }
   | { kind: 'close', id: string }
+  | { kind: 'released', ids: string[] }
   | { kind: 'mute', id: string }
   | { kind: 'ask-ai', id: string }
   | { kind: 'save-pdf', id: string }
@@ -115,6 +122,14 @@ export function runRowAction(state: BrowserState, item: Item, action: string, sh
     case 'copy-link': return same(item.url ? { kind: 'copy', text: item.url } : null)
     case 'rename': return same({ kind: 'rename', id: item.id })
     case 'close': return same({ kind: 'close', id: item.id })
+    case 'close-others': {
+      const result = closeOtherToday(state, item.id)
+      return { state: result.state, effect: result.closed.length ? { kind: 'released', ids: result.closed.map(tab => tab.id) } : null }
+    }
+    case 'close-below': {
+      const result = closeTodayBelow(state, item.id)
+      return { state: result.state, effect: result.closed.length ? { kind: 'released', ids: result.closed.map(tab => tab.id) } : null }
+    }
     default: return same(null)
   }
 }
