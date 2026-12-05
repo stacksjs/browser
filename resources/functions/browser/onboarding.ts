@@ -32,9 +32,10 @@ export function importSummary(report: ArcImportReport | undefined, historyPages 
 }
 
 export const SETTLE_IN_TIPS = [
-  { keys: '⌘T', title: 'New tab', detail: 'Type an address, a search, a tab or an action.' },
+  { keys: '⌘T', title: 'New tab', detail: 'Type an address, a !bang, math, a question or an action.' },
+  { keys: '⌘E', title: 'Ask AI', detail: 'Chat with this page, run /skills, or @mention open tabs.' },
   { keys: '⌘S', title: 'Hide the sidebar', detail: 'Point at the left edge to bring it back.' },
-  { keys: '⌘D', title: 'Pin a tab', detail: 'Pinned tabs stay; Today\'s tabs are archived after a day.' },
+  { keys: '⌘D', title: 'Pin a tab', detail: 'Pinned tabs stay; Today\'s tabs tidy and archive automatically.' },
   { keys: '⌘⇧=', title: 'Split view', detail: 'Up to four tabs side by side.' },
   { keys: '⌃1-9', title: 'Switch spaces', detail: 'Each space has its own tabs, colours and profile.' },
 ]

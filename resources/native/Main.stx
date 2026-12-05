@@ -1,25 +1,28 @@
 <script client>
 import { actionCandidates, actionSymbol } from '../functions/browser/actions'
 import { displayHost, displayTitle, resolveInput } from '../functions/browser/address'
+import { BUILTIN_SKILLS, createAiClient, normalizeSkillSlug, PAGE_CONTEXT_SCRIPT, parsePageContext, resolveSkillInvocation, resolveTabMentions, shouldOfferAiInCommandBar } from '../functions/browser/ai'
+import { mergeImported } from '../functions/browser/arc-import'
+import { createBlocker } from '../functions/browser/blocker'
+import { boostScripts, createBoostClient, newBoost, ZAP_SCRIPT, zapReadScript } from '../functions/browser/boosts'
+import { evaluateQuickCalc } from '../functions/browser/calculator'
 import { tabsToSleep } from '../functions/browser/hibernation'
 import { createHistoryClient } from '../functions/browser/history-client'
 import { browserMenus } from '../functions/browser/keymap'
 import { applyDownload, createLibraryClient, downloadFraction, formatBytes, formatTime, groupByDay } from '../functions/browser/library'
-import { createBlocker } from '../functions/browser/blocker'
-import { boostScripts, createBoostClient, newBoost, ZAP_SCRIPT, zapReadScript } from '../functions/browser/boosts'
-import { addSpace, rowMenu, runRowAction, runSpaceAction, spaceMenu } from '../functions/browser/menus'
-import { mergeImported } from '../functions/browser/arc-import'
+import { addSpace, profileName, rowMenu, runRowAction, runSpaceAction, spaceMenu } from '../functions/browser/menus'
 import { createImportClient, importSummary, keepSignedIn, nextStep, SETTLE_IN_TIPS, signInOffer, signInSummary } from '../functions/browser/onboarding'
 import { createPages } from '../functions/browser/pages'
 import { shouldPeek } from '../functions/browser/peek'
 import { rank } from '../functions/browser/rank'
+import { LINK_PREVIEW_BRIDGE, LINK_PREVIEW_SCRIPT, READER_TOGGLE_SCRIPT } from '../functions/browser/reader'
 import { createSessionClient, diffSession } from '../functions/browser/session'
 import { archiveAfterMs, readSettings } from '../functions/browser/settings'
-import { THEME_PRESETS, themeFromColors } from '../functions/browser/theme'
+import { addFavorite, autoArchive, childrenOf, clearToday, closeTab, createState, duplicateTab, leaveSplit, moveItem, newId, openTab, pinTab, renameItem, reopenClosed, rows, selectTab, splitOf, splitTabs, swapSplitPanes, switchSpace, tabOrder, tidyToday, unpinTab, updateItem, updateSpace } from '../functions/browser/sidebar'
 import { createSitesClient, decide, permissionWords, remember, settingsFor, siteKey, stepZoom, unblockedHosts } from '../functions/browser/sites'
 import { createSuggestionClient } from '../functions/browser/suggestions'
+import { THEME_PRESETS, themeFromColors } from '../functions/browser/theme'
 import { applySharedChange, sharedChange, shownElsewhere, snapshot, windowMessage, withView } from '../functions/browser/windows'
-import { addFavorite, autoArchive, clearToday, closeTab, createState, newId, leaveSplit, moveItem, openTab, pinTab, renameItem, reopenClosed, rows, selectTab, splitOf, splitTabs, switchSpace, tabOrder, unpinTab, updateItem, updateSpace } from '../functions/browser/sidebar'
 
 const web = craft.web
 // A private window keeps nothing: no saved sidebar, no history, pages in a store that never touches disk.
@@ -45,6 +48,22 @@ let persisting = false
 const scheme = state(craft.appearance.colorScheme())
 craft.appearance.onChange(next => scheme.set(next))
 
+// Shared light/dark surface tokens for floating chrome, panels, and overlays.
+const ui = derived(() => {
+  const dark = scheme() === 'dark'
+  return {
+    dark,
+    surface: dark ? '#22242ef2' : '#fffffff2',
+    card: dark ? '#1d1e24' : '#ffffff',
+    cardAlt: dark ? '#272936' : '#f3f4f8',
+    border: dark ? '#ffffff1a' : '#00000014',
+    ink: dark ? '#f1f3ff' : '#1b1d3a',
+    muted: dark ? '#9ca0ba' : '#6b6e8f',
+    subtleFill: dark ? '#ffffff12' : '#0000000d',
+    accent: '#3b5bfd',
+  }
+})
+
 const space = derived(() => browser().spaces.find(each => each.id === browser().activeSpace) ?? browser().spaces[0])
 const palette = derived(() => space().theme[scheme()])
 const favorites = derived(() => rows(browser(), 'favorites'))
@@ -60,9 +79,13 @@ const panes = derived(() => {
   return split ? split.panes : [browser().items[id]].filter(Boolean)
 })
 
-// What each live page reports: title, address, progress, history.
+// What each live page reports: title, address, progress, history, media, errors.
 const pageState = state({})
+const pageErrors = state({})
+const readerTabs = state({})
+const mobileUaTabs = state({})
 const shownPage = derived(() => (shownId() ? pageState()[shownId()] ?? null : null))
+const shownError = derived(() => (shownId() ? pageErrors()[shownId()] ?? null : null))
 const progress = derived(() => (shownPage()?.loading ? Math.max(0.08, shownPage().progress) : 0))
 const sidebarOpen = state(craft.storage.getSync('browser.sidebarOpen') !== false)
 // With the sidebar hidden, pointing at the window's left edge brings it back over the page.
@@ -78,6 +101,27 @@ const renamingSpace = state(null)
 const spaceText = state('')
 const hoveredRow = state(null)
 const dropAt = state(null)
+const hoveredLink = state('')
+const copiedUrl = state(false)
+let copyTimer = null
+// Non-intrusive toast pill with optional one-click Undo (e.g., Clear Today, Tidy Tabs).
+const notice = state(null)
+let noticeTimer = null
+let undoSnapshot = null
+function showNotice(text, options = {}) {
+  clearTimeout(noticeTimer)
+  undoSnapshot = options.undo ?? null
+  notice.set({ text, canUndo: Boolean(options.undo) })
+  noticeTimer = setTimeout(() => { notice.set(null); undoSnapshot = null }, options.ms || 2800)
+}
+function runUndo() {
+  if (!undoSnapshot) return
+  const snap = undoSnapshot
+  undoSnapshot = null
+  notice.set(null)
+  apply(snap)
+}
+
 const pages = createPages(web, { private: isPrivate })
 // Visits go to the app's own agent, which keeps and searches them (app/Desktop/Agent.ts).
 const historyClient = createHistoryClient({ base: craft.app.url || '', isPrivate: () => isPrivate })
@@ -89,10 +133,21 @@ const blockedCounts = state({})
 const blocker = createBlocker({ base: craft.app.url || '', web, onBlocked: (tab, count) => blockedCounts.set({ ...blockedCounts(), [tab]: count }) })
 function newPageFor(tab) {
   blocker.newPage(tab)
-  if (!(tab in blockedCounts())) return
-  const next = { ...blockedCounts() }
-  delete next[tab]
-  blockedCounts.set(next)
+  if (tab in blockedCounts()) {
+    const next = { ...blockedCounts() }
+    delete next[tab]
+    blockedCounts.set(next)
+  }
+  if (tab in pageErrors()) {
+    const next = { ...pageErrors() }
+    delete next[tab]
+    pageErrors.set(next)
+  }
+  if (tab in readerTabs()) {
+    const next = { ...readerTabs() }
+    delete next[tab]
+    readerTabs.set(next)
+  }
 }
 const shownSite = derived(() => settingsFor(sites(), siteKey(shownTab() && shownTab().url)))
 const siteControls = state(false)
@@ -123,6 +178,28 @@ const shownBoost = derived(() => (shownSite() ? boosts().find(boost => boost.hos
 const boostEditor = state(false)
 const zapping = state(false)
 const libraryClient = createLibraryClient({ base: craft.app.url || '' })
+
+// Dia-style AI Assistant side panel + Skills + multi-tab context.
+const aiClient = createAiClient({ base: craft.app.url || '' })
+const aiOpen = state(false)
+const aiInput = state('')
+const aiBusy = state(false)
+const aiMessages = state([])
+const aiAttachedIds = state([])
+const customSkills = state([])
+const aiSkillForm = state(false)
+const newSkillName = state('')
+const newSkillPrompt = state('')
+const allSkills = derived(() => [...BUILTIN_SKILLS, ...customSkills()])
+const aiContextTabs = derived(() => {
+  const items = browser().items
+  const ids = [...new Set([...(shownId() ? [shownId()] : []), ...aiAttachedIds()])]
+  return ids.map(id => items[id]).filter(item => item && item.kind === 'tab' && item.url)
+})
+const aiProviderLabel = derived(() => {
+  const provider = settings().ai.provider
+  return provider === 'local' ? 'Offline' : provider === 'ollama' ? 'Ollama' : provider === 'openai' ? 'OpenAI' : 'Claude'
+})
 
 // A row being renamed in place.
 const renaming = state(null)
@@ -163,11 +240,44 @@ const ENGINE_NAMES = { google: 'Google', duckduckgo: 'DuckDuckGo', kagi: 'Kagi',
 const results = derived(() => {
   if (!commanding()) return []
   const text = commandText().trim()
+  const lead = []
+  const calc = evaluateQuickCalc(text)
+  if (calc) lead.push({ kind: 'calc', id: 'calc', title: '= ' + calc.answer, subtitle: calc.expression, copyText: calc.copyText, detail: 'Copy Answer', symbol: 'equal.circle.fill' })
+  const aiOffer = shouldOfferAiInCommandBar(text)
+  if (aiOffer.offer) {
+    lead.push({
+      kind: 'ai',
+      id: 'ask-ai-prompt',
+      title: 'Ask AI: “' + aiOffer.prompt + '”',
+      subtitle: shownTab() ? 'With ' + titleOf(shownTab()) : 'Open AI Assistant',
+      prompt: aiOffer.prompt,
+      detail: 'Ask AI',
+      symbol: 'sparkles',
+    })
+  }
   const target = resolveInput(text, searchEngine())
-  const lead = target ? [{ kind: target.kind === 'url' ? 'go' : 'search', id: 'go', title: target.kind === 'url' ? target.url : 'Search ' + (ENGINE_NAMES[searchEngine()] || 'the web') + ' for “' + text + '”', url: target.url, symbol: target.kind === 'url' ? 'globe' : 'magnifyingglass' }] : []
+  if (target) {
+    const bang = target.kind === 'search' ? target.bang : null
+    lead.push({
+      kind: target.kind === 'url' ? 'go' : 'search',
+      id: 'go',
+      title: target.kind === 'url' ? target.url : 'Search ' + (bang ? bang.name : (ENGINE_NAMES[searchEngine()] || 'the web')) + ' for “' + (bang ? target.query : text) + '”',
+      url: target.url,
+      detail: bang ? '!' + bang.tag : '',
+      symbol: target.kind === 'url' ? 'globe' : (bang ? bang.symbol : 'magnifyingglass'),
+    })
+  }
   if (!text) return lead
+  const spaceNames = Object.fromEntries(browser().spaces.map(each => [each.id, each.name]))
   const tabs = Object.values(browser().items).filter(item => item.kind === 'tab' && item.url)
-    .map(item => ({ kind: item.section === 'today' ? 'tab' : 'pinned', id: item.id, title: titleOf(item), url: item.url, icon: iconFor(item) }))
+    .map(item => ({
+      kind: item.section === 'today' ? 'tab' : 'pinned',
+      id: item.id,
+      title: titleOf(item),
+      url: item.url,
+      icon: iconFor(item),
+      spaceName: item.space && item.space !== browser().activeSpace ? spaceNames[item.space] : '',
+    }))
   const candidates = [...tabs, ...historyMatches(), ...(commanding() === 'new' || commanding() === 'address' ? actionCandidates(Boolean(shownTab())) : []), ...suggestionMatches()]
   return [...lead, ...rank(text, candidates, 8).map(result => ({ ...result, symbol: result.kind === 'action' ? actionSymbol(result.id) : RESULT_SYMBOLS[result.kind] }))]
 })
@@ -254,11 +364,11 @@ effect(() => {
   }
 })
 
-function rowStyle(row) {
-  const item = row.item ?? row
-  const showing = item.id === shownId() || (row.panes && row.panes.some(pane => pane.id === shownId()))
-  return showing ? { backgroundColor: palette().selected } : {}
+function syncUserScripts() {
+  const scripts = [...boostScripts(boosts()), ...(settings().linkPreview ? [LINK_PREVIEW_SCRIPT] : [])]
+  return blocker.setBoosts(scripts).catch(() => {})
 }
+
 function textStyle() { return { color: palette().foreground } }
 /** A row is showing when it is the open tab, or a split view holding it. */
 function isShowing(row) {
@@ -274,13 +384,20 @@ function rowSymbol(row) {
 function sidebarItem(row, section) {
   const item = row.item
   const tab = item.kind === 'tab'
+  const info = tab ? pageState()[item.id] : null
+  const folderCount = item.kind === 'folder' && item.collapsed ? childrenOf(browser(), { section, space: item.space, parent: item.id }).length : 0
   return {
     label: rowTitle(row),
+    tooltip: item.url ? rowTitle(row) + ' — ' + displayHost(item.url) : rowTitle(row),
     image: tab && !isSplitRow(row) ? iconFor(item) : '',
     symbol: rowSymbol(row),
     emoji: tab && !isSplitRow(row) ? emojiFor(item) : '',
     active: isShowing(row),
     strong: item.kind === 'folder',
+    sleeping: tab && !isShowing(row) && !pages.has(item.id),
+    audible: Boolean(info && info.audible),
+    audioMuted: Boolean(info && info.muted),
+    badge: folderCount > 0 ? String(folderCount) : '',
     depth: row.depth,
     closable: section === 'pinned' ? tab : !isSplitRow(row),
     closeSymbol: section === 'pinned' ? 'minus' : 'xmark',
@@ -293,16 +410,26 @@ function sidebarItem(row, section) {
 }
 const NEW_TAB_ROW = { label: 'New Tab', symbol: 'plus', muted: true, testId: 'new-tab' }
 const touchScreen = useMediaQuery('(hover: none)')
-const rowTheme = derived(() => ({ tint: palette().foreground, activeBackground: palette().selected, touch: touchScreen() }))
+const rowTheme = derived(() => ({ tint: palette().foreground, activeBackground: palette().selected, hoverBackground: palette().hover, touch: touchScreen() }))
 /** The fill of the sidebar's address field and favourites: a shade darker than the sidebar. */
 const fieldFill = derived(() => (scheme() === 'dark' ? '#ffffff14' : '#0000000d'))
+const addressBadge = derived(() => {
+  if (shownId() && readerTabs()[shownId()]) return 'Reader'
+  const site = shownSite()
+  if (site && Math.abs(site.zoom - 1) > 0.01) return Math.round(site.zoom * 100) + '%'
+  if (shownBoost() && shownBoost().enabled) return 'Boost'
+  return ''
+})
 const favoriteTiles = derived(() => favorites().map(row => ({
   id: row.item.id,
   label: titleOf(row.item),
+  tooltip: row.item.url ? titleOf(row.item) + ' — ' + displayHost(row.item.url) : titleOf(row.item),
   image: iconFor(row.item),
   emoji: emojiFor(row.item),
   symbol: iconFor(row.item) || emojiFor(row.item) ? '' : 'globe',
   active: row.item.id === shownId(),
+  audible: Boolean(pageState()[row.item.id]?.audible),
+  audioMuted: Boolean(pageState()[row.item.id]?.muted),
   dragData: row.item.id,
   dragUrl: row.item.url || '',
   testId: 'favorite-' + row.item.id,
@@ -311,9 +438,10 @@ const favoriteTiles = derived(() => favorites().map(row => ({
 const commandResults = derived(() => results().map(result => ({
   key: result.kind + result.id,
   title: result.title,
+  subtitle: result.subtitle || (result.url && result.kind !== 'go' && result.kind !== 'search' ? displayHost(result.url) : ''),
   image: result.icon || '',
   symbol: result.symbol || '',
-  detail: result.kind === 'tab' || result.kind === 'pinned' ? 'Switch to Tab' : result.kind === 'action' ? 'Action' : '',
+  detail: result.detail || (result.kind === 'tab' || result.kind === 'pinned' ? (result.spaceName ? result.spaceName + ' · Switch' : 'Switch to Tab') : result.kind === 'action' ? 'Action' : ''),
 })))
 const spaceItems = derived(() => browser().spaces.map(each => ({
   id: each.id,
@@ -350,6 +478,148 @@ function textOf(event) {
   return typeof value === 'string' ? value : ''
 }
 
+function copyCurrentUrl(url) {
+  const target = url || (shownTab() && shownTab().url)
+  if (!target || !craft.clipboard) return
+  craft.clipboard.setString(target)
+  copiedUrl.set(true)
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => copiedUrl.set(false), 1600)
+  showNotice('Copied URL')
+}
+
+async function toggleMute(tabId) {
+  const id = tabId || shownId()
+  if (!id || !web.setMuted) return
+  const current = Boolean(pageState()[id]?.muted)
+  const next = await web.setMuted(id, !current).catch(() => !current)
+  const existing = pageState()[id] || { tab: id }
+  pageState.set({ ...pageState(), [id]: { ...existing, muted: Boolean(next), audible: next ? false : existing.audible } })
+  showNotice(next ? 'Tab muted' : 'Tab unmuted')
+}
+
+async function toggleReader(tabId) {
+  const id = tabId || shownId()
+  if (!id) return
+  const active = await web.evaluate(id, READER_TOGGLE_SCRIPT, { isolated: true }).catch(() => false)
+  readerTabs.set({ ...readerTabs(), [id]: Boolean(active) })
+  showNotice(active ? 'Reader Mode on' : 'Reader Mode off')
+}
+
+async function savePagePdf(tabId) {
+  const id = tabId || shownId()
+  if (!id || !web.savePDF) return
+  const tab = browser().items[id]
+  const saved = await web.savePDF(id, { name: tab ? titleOf(tab) : undefined }).catch(() => null)
+  if (saved && saved.name) showNotice('Saved ' + saved.name + ' to Downloads')
+  else showNotice('Could not save PDF')
+}
+
+async function toggleMobileUa(tabId) {
+  const id = tabId || shownId()
+  if (!id || !web.setUserAgent) return
+  const next = !mobileUaTabs()[id]
+  const ua = next ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' : ''
+  await web.setUserAgent(id, ua).catch(() => {})
+  mobileUaTabs.set({ ...mobileUaTabs(), [id]: next })
+  web.reload(id)
+  showNotice(next ? 'Switched to Mobile Site' : 'Switched to Desktop Site')
+}
+
+async function openNavHistory(direction) {
+  const id = shownId()
+  if (!id || !web.history) return
+  const list = await web.history(id).catch(() => null)
+  const entries = list ? (direction === 'back' ? list.back : list.forward) : []
+  if (!entries || !entries.length) return
+  const chosen = await craft.desktop.contextMenu(entries.map(item => ({ id: String(item.offset), title: (item.title || displayHost(item.url)).slice(0, 64), icon: direction === 'back' ? 'arrow.left' : 'arrow.right' })))
+  if (chosen && web.goToHistory) web.goToHistory(id, Number(chosen)).catch(() => {})
+}
+
+// Dia AI Assistant actions
+function openAiPanel(initialPrompt, attachTabId) {
+  aiOpen.set(true)
+  siteControls.set(false)
+  if (attachTabId && attachTabId !== shownId() && !aiAttachedIds().includes(attachTabId)) {
+    aiAttachedIds.set([...aiAttachedIds(), attachTabId])
+  }
+  if (typeof initialPrompt === 'string' && initialPrompt.trim()) {
+    aiInput.set(initialPrompt)
+    sendAiPrompt(initialPrompt)
+  }
+}
+async function openAttachTabMenu() {
+  const attached = new Set(aiContextTabs().map(tab => tab.id))
+  const available = tabOrder(browser()).filter(tab => tab.url && !attached.has(tab.id))
+  if (!available.length) return showNotice('All open tabs are already attached')
+  const chosen = await craft.desktop.contextMenu(available.slice(0, 15).map(tab => ({ id: tab.id, title: titleOf(tab).slice(0, 56), icon: 'doc' })))
+  if (chosen) aiAttachedIds.set([...aiAttachedIds(), chosen])
+}
+function detachAiTab(id) {
+  aiAttachedIds.set(aiAttachedIds().filter(each => each !== id))
+}
+async function extractTabContext(tab) {
+  if (!pages.has(tab.id)) {
+    return { tabId: tab.id, title: titleOf(tab), url: tab.url || '', text: '' }
+  }
+  const raw = await web.evaluate(tab.id, PAGE_CONTEXT_SCRIPT, { isolated: true }).catch(() => null)
+  return parsePageContext(tab.id, raw) || { tabId: tab.id, title: titleOf(tab), url: tab.url || '', text: '' }
+}
+async function sendAiPrompt(rawOverride) {
+  const raw = (typeof rawOverride === 'string' ? rawOverride : aiInput()).trim()
+  if (!raw || aiBusy()) return
+  aiInput.set('')
+  const { skill, rest } = resolveSkillInvocation(raw, allSkills())
+  const openTabs = tabOrder(browser()).filter(tab => tab.url).map(tab => ({ id: tab.id, title: titleOf(tab), url: tab.url }))
+  const mentions = resolveTabMentions(rest || raw, openTabs)
+  const extraIds = [...new Set([...aiAttachedIds(), ...mentions.tabIds])]
+  if (extraIds.length !== aiAttachedIds().length) aiAttachedIds.set(extraIds)
+  const targetIds = [...new Set([...(shownId() ? [shownId()] : []), ...extraIds])]
+  const targetTabs = targetIds.map(id => browser().items[id]).filter(item => item && item.kind === 'tab' && item.url)
+
+  const userMsg = {
+    id: newId(),
+    role: 'user',
+    text: raw,
+    createdAt: Date.now(),
+    tabs: targetTabs.map(tab => ({ id: tab.id, title: titleOf(tab), url: tab.url })),
+    skill: skill ? skill.name : '',
+  }
+  const prior = aiMessages()
+  aiMessages.set([...prior, userMsg])
+  aiBusy.set(true)
+  const contexts = await Promise.all(targetTabs.map(extractTabContext))
+  const answer = await aiClient.chat({
+    prompt: skill ? mentions.cleaned : (mentions.cleaned || raw),
+    contexts,
+    history: prior.slice(-6).map(m => ({ role: m.role, text: m.text })),
+    skill,
+    config: settings().ai,
+  })
+  aiBusy.set(false)
+  aiMessages.set([...aiMessages(), { id: newId(), role: 'assistant', text: answer.reply, createdAt: Date.now() }])
+}
+function runSkill(skill) {
+  sendAiPrompt('/' + skill.slug)
+}
+async function createCustomSkill() {
+  const name = newSkillName().trim()
+  const prompt = newSkillPrompt().trim()
+  const slug = normalizeSkillSlug(name)
+  if (!name || !prompt || !slug) return
+  const created = { id: newId(), slug, name, prompt, symbol: 'sparkles' }
+  customSkills.set([...customSkills(), created])
+  newSkillName.set('')
+  newSkillPrompt.set('')
+  aiSkillForm.set(false)
+  await aiClient.saveSkill(created)
+  showNotice('Saved skill /' + slug)
+}
+async function removeCustomSkill(id) {
+  customSkills.set(customSkills().filter(each => each.id !== id))
+  await aiClient.removeSkill(id)
+}
+
 function openCommand(mode) {
   commandText.set(mode === 'address' && shownTab() ? shownTab().url : '')
   highlighted.set(0)
@@ -368,6 +638,16 @@ function steer(event) {
 function pick(index) {
   const chosen = results()[index]
   if (!chosen || chosen.id === 'go') return submitCommand()
+  if (chosen.kind === 'calc') {
+    commanding.set(null)
+    if (craft.clipboard) craft.clipboard.setString(chosen.copyText)
+    return showNotice('Copied ' + chosen.copyText)
+  }
+  if (chosen.kind === 'ai') {
+    commanding.set(null)
+    splitting = null
+    return openAiPanel(chosen.prompt)
+  }
   if (chosen.kind === 'history' || chosen.kind === 'suggestion') return go(chosen.url)
   if (chosen.kind === 'action') {
     commanding.set(null)
@@ -410,9 +690,12 @@ async function openRowMenu(item) {
   if (!latest) return
   const { state: next, effect } = runRowAction(browser(), latest, chosen, shownId())
   apply(next)
-  if (effect && effect.kind === 'copy') craft.clipboard && craft.clipboard.setString(effect.text)
+  if (effect && effect.kind === 'copy') copyCurrentUrl(effect.text)
   if (effect && effect.kind === 'rename') startRename(effect.id)
   if (effect && effect.kind === 'close') close(effect.id)
+  if (effect && effect.kind === 'mute') toggleMute(effect.id)
+  if (effect && effect.kind === 'ask-ai') openAiPanel('', effect.id)
+  if (effect && effect.kind === 'save-pdf') savePagePdf(effect.id)
 }
 
 async function openSpaceMenu(spaceId) {
@@ -459,6 +742,7 @@ async function clearSiteData() {
   siteControls.set(false)
   await web.clearData({ profile: space().profile, private: isPrivate, host: site.host }).catch(() => {})
   if (shownId()) web.reload(shownId())
+  showNotice('Cleared data for ' + site.host)
 }
 function setDevice(kind, decision) {
   const site = shownSite()
@@ -486,6 +770,10 @@ function openFind() {
   finding.set(true)
   if (findText()) findNext(false)
 }
+function closeFind() {
+  finding.set(false)
+  if (shownId() && web.clearFind) web.clearFind(shownId()).catch(() => {})
+}
 function typeFind(event) {
   findText.set(textOf(event))
   findNext(false)
@@ -512,7 +800,7 @@ function openLittle(url) {
   craft.desktop.openWindow({ name: 'little-' + Date.now().toString(36), route: 'Little', title: 'Little Window', titlebarStyle: 'transparent', floating: true, width: 780, height: 580, minWidth: 420, minHeight: 320, trafficLights: [14, 13], params: url ? { url } : {} })
 }
 function openSettings() {
-  craft.desktop.openWindow({ name: 'settings', route: 'Settings', title: 'Settings', titlebarStyle: 'transparent', width: 620, height: 640, minWidth: 520, minHeight: 480, trafficLights: [16, 16] })
+  craft.desktop.openWindow({ name: 'settings', route: 'Settings', title: 'Settings', titlebarStyle: 'transparent', width: 620, height: 680, minWidth: 520, minHeight: 480, trafficLights: [16, 16] })
 }
 /** Another window says something: the sidebar changed, it shows tabs, the Little window hands over a page, or settings changed. */
 function onWindowMessage(message, from) {
@@ -568,6 +856,10 @@ function applySettings(next) {
   settings.set(next)
   if (before.blocking !== next.blocking || before.cookieConsent !== next.cookieConsent)
     blocker.setEnabled(next.blocking, { cookieConsent: next.cookieConsent }).catch(() => {})
+  if (before.linkPreview !== next.linkPreview) {
+    if (!next.linkPreview) hoveredLink.set('')
+    syncUserScripts()
+  }
 }
 
 /** A link from a pinned tab or favorite to another site opens in Peek instead of a new tab. */
@@ -593,7 +885,7 @@ function keepPeek() {
 function saveBoost(boost) {
   boosts.set([...boosts().filter(each => each.id !== boost.id), boost])
   boostClient.save(boost)
-  blocker.setBoosts(boostScripts(boosts())).catch(() => {})
+  syncUserScripts()
   // The page gets the new CSS now; scripts run from its next load.
   if (shownId()) {
     const css = boost.enabled ? [boost.css, boost.zapped.length ? boost.zapped.join(',') + ' { display: none !important; }' : ''].join('\n') : ''
@@ -617,7 +909,7 @@ async function deleteBoost() {
   boostEditor.set(false)
   boosts.set(boosts().filter(each => each.id !== boost.id))
   await boostClient.remove(boost.id)
-  blocker.setBoosts(boostScripts(boosts())).catch(() => {})
+  syncUserScripts()
   if (shownId()) web.reload(shownId())
 }
 let zapTimer = null
@@ -784,9 +1076,20 @@ const commands = {
     peeking.set(false)
     craft.storage.setSync('browser.sidebarOpen', sidebarOpen())
   },
+  'ask-ai': () => aiOpen.set(!aiOpen()),
+  'reader-mode': () => toggleReader(shownId()),
+  'duplicate-tab': () => shownId() && apply(duplicateTab(browser(), shownId()).state),
+  'mute-tab': () => toggleMute(shownId()),
+  'swap-split': () => shownId() && apply(swapSplitPanes(browser(), shownId())),
+  'save-pdf': () => savePagePdf(shownId()),
   'new-space': () => spaceAction(addSpace(browser())),
-  'pin-tab': () => shownTab() && apply(shownTab().section === 'today' ? pinTab(browser(), shownId()) : unpinTab(browser(), shownId())),
-  'copy-url': () => shownTab() && craft.clipboard && craft.clipboard.setString(shownTab().url),
+  'pin-tab': () => {
+    if (!shownTab()) return
+    const wasToday = shownTab().section === 'today'
+    apply(wasToday ? pinTab(browser(), shownId()) : unpinTab(browser(), shownId()))
+    showNotice(wasToday ? 'Pinned tab' : 'Unpinned tab')
+  },
+  'copy-url': () => copyCurrentUrl(),
   'reload': () => shownId() && web.reload(shownId()),
   'hard-reload': () => shownId() && web.reload(shownId(), { ignoreCache: true }),
   'back': () => shownId() && web.back(shownId()),
@@ -806,10 +1109,20 @@ const commands = {
   'previous-tab': () => cycle(-1),
   'next-space': () => apply(switchSpace(browser(), 'next')),
   'previous-space': () => apply(switchSpace(browser(), 'previous')),
+  'tidy-today': () => {
+    const before = browser()
+    const tidied = tidyToday(before)
+    if (!tidied.moved) return showNotice('Today tabs are already tidy')
+    apply(tidied.state)
+    showNotice('Tidied Today into ' + tidied.groups + (tidied.groups === 1 ? ' group' : ' groups'), { undo: before, ms: 4000 })
+  },
   'clear-today': () => {
-    const result = clearToday(browser())
+    const before = browser()
+    const result = clearToday(before)
+    if (!result.archived.length) return
     apply(result.state)
     pages.release(result.archived.map(tab => tab.id))
+    showNotice('Cleared ' + result.archived.length + (result.archived.length === 1 ? ' tab' : ' tabs'), { undo: before, ms: 4000 })
   },
   'split-view': () => splitWithNew(),
   'print': () => shownId() && web.print(shownId()).catch(() => {}),
@@ -824,10 +1137,11 @@ const commands = {
     if (peek()) return closePeek()
     if (siteControls()) return siteControls.set(false)
     if (downloadsOpen()) return downloadsOpen.set(false)
-    if (finding()) return finding.set(false)
+    if (finding()) return closeFind()
     if (renaming()) return renaming.set(null)
     if (renamingSpace()) return renamingSpace.set(null)
     if (library()) return library.set(null)
+    if (aiOpen()) return aiOpen.set(false)
     splitting = null
     if (commanding()) commanding.set(null)
   },
@@ -838,6 +1152,12 @@ onMount(() => {
   // Sidebar changes and visits wait a moment to be sent together; quitting sends them now.
   if (!isPrivate) craft.desktop.onQuit?.(() => Promise.all([sessionClient.flush(), historyClient.flush()]))
   web.on('permission', onPermission)
+  web.onBridge?.(LINK_PREVIEW_BRIDGE, ({ tab, body }) => {
+    if (!settings().linkPreview || tab !== shownId()) return true
+    const href = body && typeof body === 'object' && typeof body.href === 'string' ? body.href : ''
+    hoveredLink.set(href)
+    return true
+  })
   craft.desktop.onMessage(onWindowMessage)
   craft.desktop.onWindowClosed?.(onWindowClosed)
   // Which tabs this window shows, whenever that changes, so the others draw a card for them.
@@ -857,8 +1177,8 @@ onMount(() => {
   })
   craft.desktop.onCommand((id) => {
     if (commands[id]) return commands[id]()
-    const space = /^space-(\d)$/.exec(id)
-    if (space && browser().spaces[Number(space[1]) - 1]) apply(switchSpace(browser(), browser().spaces[Number(space[1]) - 1].id))
+    const spaceMatch = /^space-(\d)$/.exec(id)
+    if (spaceMatch && browser().spaces[Number(spaceMatch[1]) - 1]) apply(switchSpace(browser(), browser().spaces[Number(spaceMatch[1]) - 1].id))
     const favorite = /^favorite-(\d)$/.exec(id)
     if (favorite && favorites()[Number(favorite[1]) - 1]) show(favorites()[Number(favorite[1]) - 1].item.id)
   })
@@ -873,7 +1193,7 @@ onMount(() => {
   })
   web.on('favicon', event => apply(updateItem(browser(), event.tab, { icon: event.url })))
   web.on('open', (event) => {
-    if (shouldPeek(browser(), event.tab, event.url)) return openPeek(event.url, event.child)
+    if (settings().peekLinks && shouldPeek(browser(), event.tab, event.url)) return openPeek(event.url, event.child)
     if (event.child) {
       apply(openTab(browser(), { url: event.url, id: event.child }).state)
       pages.adopt(event.child)
@@ -884,7 +1204,23 @@ onMount(() => {
     newPageFor(event.tab)
     close(event.tab)
   })
-  web.on('navigationStart', event => newPageFor(event.tab))
+  web.on('navigationStart', (event) => {
+    hoveredLink.set('')
+    newPageFor(event.tab)
+  })
+  web.on('navigationFinish', (event) => {
+    if (event.tab in pageErrors()) {
+      const next = { ...pageErrors() }
+      delete next[event.tab]
+      pageErrors.set(next)
+    }
+  })
+  web.on('navigationError', (event) => {
+    pageErrors.set({ ...pageErrors(), [event.tab]: { url: event.url || '', message: event.message || 'This page could not be loaded.', code: event.code || 0 } })
+  })
+  web.on('crashed', (event) => {
+    if (!event.reloading) pageErrors.set({ ...pageErrors(), [event.tab]: { url: event.url || '', message: 'This page crashed and stopped responding.', code: -1 } })
+  })
   web.on('download', (event) => {
     const next = applyDownload(liveDownloads()[event.id], event)
     liveDownloads.set({ ...liveDownloads(), [event.id]: next })
@@ -900,20 +1236,21 @@ onMount(() => {
     apply(result.state)
     pages.release(result.archived.map(tab => tab.id))
   }, 5 * 60_000)
-  // Pages left unseen go to sleep; their rows stay.
+  // Pages left unseen go to sleep; their rows stay. Never sleep audible or camera/mic tabs.
   setInterval(() => {
     // A page another window shows is that window's to put to sleep.
     const visible = new Set([...(shownId() ? [shownId()] : []), ...elsewhereTabs()])
-    const busy = new Set(Object.values(pageState()).filter(page => page.camera || page.microphone).map(page => page.tab))
+    const busy = new Set(Object.values(pageState()).filter(page => page.camera || page.microphone || page.audible).map(page => page.tab))
     const sleepy = tabsToSleep(pages.activity(browser(), visible, busy), Date.now())
     if (sleepy.length) pages.release(sleepy)
   }, 60_000)
   restore()
   // Settings before the blocker, so allowed sites are allowed from the first page.
-  Promise.all([sitesClient.all(), boostClient.all()]).then(async ([all, saved]) => {
+  Promise.all([sitesClient.all(), boostClient.all(), aiClient.skills()]).then(async ([all, saved, savedSkills]) => {
     sites.set(all)
     boosts.set(saved)
-    await blocker.setBoosts(boostScripts(saved))
+    customSkills.set(savedSkills)
+    await syncUserScripts()
     await blocker.allow(unblockedHosts(all))
     if (settings().blocking) blocking.set((await blocker.sync({ cookieConsent: settings().cookieConsent })).lists > 0)
   }).catch(error => console.error('Browser: the ad blocker could not start.', error)).finally(() => blockerReady.set(true))
@@ -924,14 +1261,14 @@ onMount(() => {
   <View :if="!sidebarOpen() && !peeking()" class="absolute bottom-0 left-0 top-0 w-[10px]" testID="sidebar-edge" @hover-change="peekSidebar($event.hovered)"></View>
   <View :if="sidebarShown() && restored()" class="pb-[8px] px-[8px] w-[228px]" :style="sidebarOpen() ? {} : { position: 'absolute', left: 0, top: 0, bottom: 0, zIndex: 20, borderRadius: 12, shadowColor: '#000000', shadowOpacity: 0.25, shadowRadius: 18, gradientDirection: 'to-br', gradientFrom: palette().background, gradientTo: palette().backgroundTo || palette().background }" testID="sidebar" @hover-change="sidebarOpen() || peekSidebar($event.hovered)">
     <View class="flex-row items-center h-[46px]">
-      <Button symbol="sidebar.left" variant="toolbar" iconOnly class="ml-[69px] h-[32px] w-[32px]" :style="textStyle()" testID="toggle-sidebar" @click="commands['toggle-sidebar']()" />
+      <Button symbol="sidebar.left" variant="toolbar" iconOnly tooltip="Toggle Sidebar (⌘S)" class="ml-[69px] h-[32px] w-[32px]" :style="textStyle()" testID="toggle-sidebar" @click="commands['toggle-sidebar']()" />
       <View class="flex-1"></View>
-      <Button symbol="arrow.left" variant="toolbar" iconOnly class="h-[32px] w-[32px]" :style="textStyle()" :disabled="!shownPage()?.canGoBack" testID="back" @click="commands.back()" />
-      <Button symbol="arrow.right" variant="toolbar" iconOnly class="ml-[2px] h-[32px] w-[32px]" :style="textStyle()" :disabled="!shownPage()?.canGoForward" testID="forward" @click="commands.forward()" />
-      <Button symbol="arrow.clockwise" variant="toolbar" iconOnly class="ml-[2px] h-[32px] w-[32px]" :style="textStyle()" testID="reload" @click="commands.reload()" />
+      <Button symbol="arrow.left" variant="toolbar" iconOnly tooltip="Back (⌘[) · Right-click for history" class="h-[32px] w-[32px]" :style="textStyle()" :disabled="!shownPage()?.canGoBack" testID="back" @click="commands.back()" @contextmenu="openNavHistory('back')" />
+      <Button symbol="arrow.right" variant="toolbar" iconOnly tooltip="Forward (⌘]) · Right-click for history" class="ml-[2px] h-[32px] w-[32px]" :style="textStyle()" :disabled="!shownPage()?.canGoForward" testID="forward" @click="commands.forward()" @contextmenu="openNavHistory('forward')" />
+      <Button :symbol="shownPage()?.loading ? 'xmark' : 'arrow.clockwise'" variant="toolbar" iconOnly :tooltip="shownPage()?.loading ? 'Stop Loading' : 'Reload (⌘R)'" class="ml-[2px] h-[32px] w-[32px]" :style="textStyle()" testID="reload" @click="shownPage()?.loading ? web.stop(shownId()) : commands.reload()" />
     </View>
 
-    <AddressField :text="shownTab() ? displayHost(shownTab().url) : ''" :secure="Boolean(shownPage() && shownPage().secure)" :controls="Boolean(shownSite())" :tint="palette().foreground" :fill="fieldFill()" @open="openCommand('address')" @copylink="commands['copy-url']()" @controls="commands['site-controls']()" />
+    <AddressField :text="shownTab() ? displayHost(shownTab().url) : ''" :secure="Boolean(shownPage() && shownPage().secure)" :controls="Boolean(shownSite())" :copied="copiedUrl()" :badge="addressBadge()" :ask="Boolean(shownTab())" :tint="palette().foreground" :fill="fieldFill()" @open="openCommand('address')" @copylink="commands['copy-url']()" @controls="commands['site-controls']()" @ask="openAiPanel()" />
 
     <TileGrid :if="!isPrivate && favorites().length" class="mt-[8px]" :items="favoriteTiles()" :tint="palette().foreground" :fill="fieldFill()" :active-fill="palette().selected" @select="show($event)" @menu="openRowMenu(browser().items[$event])" @drop="dropOnFavorites($event)" @imageerror="iconFailed($event)" />
     <View :if="!isPrivate && !favorites().length" class="items-center justify-center mt-[8px] h-[64px] rounded-[12px]" :style="{ borderWidth: 1, borderColor: palette().foreground + '26' }" @drop="dropOnFavorites($event)">
@@ -945,111 +1282,217 @@ onMount(() => {
       </View>
       <Text :if="renamingSpace() !== space().id" class="flex-1 font-semibold text-[14px]" :style="{ color: palette().foreground, opacity: 0.55 }" :numberOfLines="1">{{ space().name }}</Text>
       <TextInput :if="renamingSpace() === space().id" class="flex-1 font-semibold text-[14px]" :bordered="false" :value="spaceText()" autofocus select-text-on-focus testID="rename-space" @input="spaceText.set(textOf($event))" @submit="finishSpaceRename()" @blur="finishSpaceRename()" />
+      <Text :if="!isPrivate && space().profile !== 'default' && renamingSpace() !== space().id" class="px-[6px] py-[2px] font-semibold text-[10px] rounded-[5px]" :style="{ color: palette().foreground, opacity: 0.65, backgroundColor: fieldFill() }">{{ profileName(space().profile) }}</Text>
     </Pressable>
 
     <ScrollView class="flex-1 pt-[3px]">
-      <SidebarRow :for="row in pinned()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'pinned')" :theme="rowTheme()" @select="row.item.kind === 'folder' ? apply(updateItem(browser(), row.item.id, { collapsed: !row.item.collapsed })) : show(row.item.id)" @close="close(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
+      <SidebarRow :for="row in pinned()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'pinned')" :theme="rowTheme()" @select="row.item.kind === 'folder' ? apply(updateItem(browser(), row.item.id, { collapsed: !row.item.collapsed })) : show(row.item.id)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
 
-      <SidebarDivider :action="today().length ? 'Clear' : ''" :tint="palette().foreground" test-id="clear-today" @action="commands['clear-today']()" />
+      <SidebarDivider :action="today().length ? 'Clear' : ''" :secondary-action="today().length >= 2 ? 'Tidy' : ''" secondary-test-id="tidy-today" :tint="palette().foreground" test-id="clear-today" @action="commands['clear-today']()" @secondary="commands['tidy-today']()" />
 
       <SidebarRow class="mb-[1px]" :item="NEW_TAB_ROW" :theme="rowTheme()" @select="openCommand('new')" />
 
-      <SidebarRow :for="row in today()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'today')" :theme="rowTheme()" @select="show(row.item.id)" @close="close(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
+      <SidebarRow :for="row in today()" :key="row.item.id" class="mb-[1px]" :item="sidebarItem(row, 'today')" :theme="rowTheme()" @select="show(row.item.id)" @close="close(row.item.id)" @mute="toggleMute(row.item.id)" @menu="openRowMenu(row.item)" @drop="drop(row, $event)" @rename="renameText.set($event); finishRename()" @imageerror="iconFailed($event)" />
     </ScrollView>
 
     <View class="flex-row items-center h-[34px]">
-      <Button :symbol="activeDownloads() ? 'arrow.down.circle.fill' : 'archivebox'" variant="ghost" iconOnly class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="downloads" @click="activeDownloads() ? commands.downloads() : commands.library()" />
+      <Button :symbol="activeDownloads() ? 'arrow.down.circle.fill' : 'archivebox'" variant="ghost" iconOnly :tooltip="activeDownloads() ? 'Downloads' : 'Library (⌘⇧L)'" class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="downloads" @click="activeDownloads() ? commands.downloads() : commands.library()" />
       <SpaceSwitcher class="flex-1" :items="spaceItems()" :active="space().id" :tint="palette().foreground" @select="apply(switchSpace(browser(), $event))" @menu="openSpaceMenu($event)" />
-      <Button :if="!isPrivate" symbol="plus" variant="ghost" iconOnly class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="add-space" @click="commands['new-space']()" />
+      <Button symbol="sparkles" variant="ghost" iconOnly tooltip="Ask AI (⌘E)" class="h-[32px] w-[32px]" :style="{ color: aiOpen() ? ui().accent : palette().foreground, opacity: aiOpen() ? 1 : 0.55 }" testID="ask-ai-btn" @click="commands['ask-ai']()" />
+      <Button :if="!isPrivate" symbol="plus" variant="ghost" iconOnly tooltip="New Space" class="h-[32px] w-[32px]" :style="{ color: palette().foreground, opacity: 0.55 }" testID="add-space" @click="commands['new-space']()" />
     </View>
   </View>
 
-  <View class="flex-1 pb-[10px] pr-[10px] pt-[10px]" :style="sidebarOpen() ? {} : { paddingLeft: 10 }">
-    <ContentCard :if="panes().length <= 1" :progress="progress()" :dark="scheme() === 'dark'">
-      <WebView :if="!elsewhereTabs().has(shownId())" :tab="shownId()" class="flex-1" testID="content" />
-      <View :if="shownId() && elsewhereTabs().has(shownId())" class="flex-1 gap-[12px] items-center justify-center" testID="shown-elsewhere">
-        <Text class="text-[15px]" :style="{ color: '#6b6e8f' }">This tab is showing in another window.</Text>
-        <Button title="Show Here" variant="primary" testID="show-here" @click="takeTab(shownId())" />
-      </View>
-    </ContentCard>
-    <View :if="panes().length > 1" class="flex-1 flex-row gap-[8px]">
-      <ContentCard :for="pane in panes()" :key="pane.id" :ring="pane.id === shownId()" :progress="pane.id === shownId() ? progress() : 0" :dark="scheme() === 'dark'">
-        <Pressable class="flex-row gap-[6px] items-center px-[10px] h-[28px] bg-black/5" :testID="'pane-' + pane.id" @press="show(pane.id)">
-          <Image :if="iconFor(pane)" :src="iconFor(pane)" class="h-[14px] w-[14px]" @error="iconFailed(iconFor(pane))" />
-          <Text class="flex-1 text-[12px]" :style="{ color: '#3a3d5c' }" :numberOfLines="1">{{ titleOf(pane) }}</Text>
-          <Button symbol="xmark" variant="ghost" iconOnly class="text-[10px]" :testID="'leave-' + pane.id" @click="apply(leaveSplit(browser(), pane.id))" />
-        </Pressable>
-        <WebView :if="!elsewhereTabs().has(pane.id)" :tab="pane.id" class="flex-1" :testID="'content-' + pane.id" />
-        <View :if="elsewhereTabs().has(pane.id)" class="flex-1 gap-[10px] items-center justify-center">
-          <Text class="text-[13px]" :style="{ color: '#6b6e8f' }">Showing in another window.</Text>
-          <Button title="Show Here" variant="primary" :testID="'show-here-' + pane.id" @click="takeTab(pane.id)" />
+  <View class="flex-1 flex-row gap-[8px] pb-[10px] pr-[10px] pt-[10px]" :style="sidebarOpen() ? {} : { paddingLeft: 10 }">
+    <View class="flex-1">
+      <ContentCard :if="panes().length <= 1" :progress="progress()" :dark="ui().dark">
+        <WebView :if="shownId() && !elsewhereTabs().has(shownId()) && !shownError()" :tab="shownId()" class="flex-1" testID="content" />
+        <View :if="!shownId()" class="flex-1 gap-[18px] items-center justify-center p-[36px]" testID="empty-state">
+          <Text class="font-bold text-[26px]" :style="{ color: ui().ink }">{{ space().name }}</Text>
+          <Text class="text-[14px]" :style="{ color: ui().muted }">Press ⌘T to jump anywhere, or ⌘E to ask AI about your tabs.</Text>
+          <View class="flex-row gap-[10px] pt-[4px]">
+            <Button title="New Tab (⌘T)" variant="primary" testID="empty-new-tab" @click="openCommand('new')" />
+            <Button title="Ask AI (⌘E)" variant="secondary" testID="empty-ask-ai" @click="openAiPanel()" />
+            <Button title="Library" variant="ghost" testID="empty-library" @click="openLibrary('archive')" />
+          </View>
+        </View>
+        <View :if="shownId() && !elsewhereTabs().has(shownId()) && shownError()" class="flex-1 gap-[12px] items-center justify-center p-[36px]" testID="page-error">
+          <Icon symbol="wifi.exclamationmark" class="h-[28px] w-[28px]" :style="{ color: ui().muted }" />
+          <Text class="font-semibold text-[17px]" :style="{ color: ui().ink }">This page could not be opened</Text>
+          <Text class="text-[13px] text-center" :style="{ color: ui().muted }">{{ shownError().message }}</Text>
+          <Text :if="shownError().url" class="text-[12px]" :style="{ color: ui().muted }">{{ displayHost(shownError().url) }}</Text>
+          <View class="flex-row gap-[10px] pt-[6px]">
+            <Button title="Try Again" variant="primary" testID="page-error-retry" @click="newPageFor(shownId()); web.reload(shownId())" />
+            <Button title="Go Back" variant="secondary" :disabled="!shownPage()?.canGoBack" @click="commands.back()" />
+          </View>
+        </View>
+        <View :if="shownId() && elsewhereTabs().has(shownId())" class="flex-1 gap-[12px] items-center justify-center" testID="shown-elsewhere">
+          <Text class="text-[15px]" :style="{ color: ui().muted }">This tab is showing in another window.</Text>
+          <Button title="Show Here" variant="primary" testID="show-here" @click="takeTab(shownId())" />
         </View>
       </ContentCard>
+
+      <View :if="panes().length > 1" class="flex-1 flex-row gap-[8px]">
+        <ContentCard :for="pane in panes()" :key="pane.id" :ring="pane.id === shownId()" :progress="pane.id === shownId() ? progress() : 0" :dark="ui().dark">
+          <Pressable class="flex-row gap-[6px] items-center px-[10px] h-[30px]" :style="{ backgroundColor: ui().cardAlt, borderBottomWidth: 1, borderColor: ui().border }" :testID="'pane-' + pane.id" @press="show(pane.id)">
+            <Image :if="iconFor(pane)" :src="iconFor(pane)" class="h-[14px] w-[14px] rounded-[3px]" @error="iconFailed(iconFor(pane))" />
+            <Text class="flex-1 font-medium text-[12px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ titleOf(pane) }}</Text>
+            <Button symbol="arrow.left.arrow.right" variant="ghost" iconOnly tooltip="Swap Panes (⌘⌥S)" class="text-[10px]" :style="{ color: ui().muted }" :testID="'swap-' + pane.id" @click.stop="apply(swapSplitPanes(browser(), pane.id))" />
+            <Button symbol="xmark" variant="ghost" iconOnly tooltip="Leave Split View" class="text-[10px]" :style="{ color: ui().muted }" :testID="'leave-' + pane.id" @click.stop="apply(leaveSplit(browser(), pane.id))" />
+          </Pressable>
+          <WebView :if="!elsewhereTabs().has(pane.id)" :tab="pane.id" class="flex-1" :testID="'content-' + pane.id" />
+          <View :if="elsewhereTabs().has(pane.id)" class="flex-1 gap-[10px] items-center justify-center">
+            <Text class="text-[13px]" :style="{ color: ui().muted }">Showing in another window.</Text>
+            <Button title="Show Here" variant="primary" :testID="'show-here-' + pane.id" @click="takeTab(pane.id)" />
+          </View>
+        </ContentCard>
+      </View>
+
+      <View :if="hoveredLink() && settings().linkPreview" class="absolute bottom-[10px] left-[10px] z-20 px-[10px] py-[4px] max-w-[460px] rounded-[8px] shadow-md" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }" testID="link-preview">
+        <Text class="text-[11px]" :style="{ color: ui().muted }" :numberOfLines="1">{{ hoveredLink() }}</Text>
+      </View>
+    </View>
+
+    <View :if="aiOpen()" class="overflow-hidden w-[360px] rounded-[10px] shadow-md" :style="{ backgroundColor: ui().card, borderWidth: 1, borderColor: ui().border }" testID="ai-panel">
+      <View class="flex-row gap-[8px] items-center px-[12px] h-[42px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
+        <Icon symbol="sparkles" class="h-[15px] w-[15px]" :style="{ color: ui().accent }" />
+        <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Ask AI</Text>
+        <Text class="px-[6px] py-[2px] font-semibold text-[10px] rounded-[5px]" :style="{ color: ui().muted, backgroundColor: ui().subtleFill }">{{ aiProviderLabel() }}</Text>
+        <View class="flex-1"></View>
+        <Button symbol="gearshape" variant="ghost" iconOnly tooltip="AI Settings" :style="{ color: ui().muted }" testID="ai-settings" @click="openSettings()" />
+        <Button symbol="square.and.pencil" variant="ghost" iconOnly tooltip="New Chat" :style="{ color: ui().muted }" testID="ai-new" @click="aiMessages.set([]); aiAttachedIds.set([])" />
+        <Button symbol="xmark" variant="ghost" iconOnly tooltip="Close AI (⌘E)" :style="{ color: ui().muted }" testID="ai-close" @click="aiOpen.set(false)" />
+      </View>
+
+      <View class="flex-row flex-wrap gap-[6px] items-center px-[12px] py-[8px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
+        <View :for="tab in aiContextTabs()" :key="tab.id" class="flex-row gap-[4px] items-center px-[8px] py-[3px] rounded-full" :style="{ backgroundColor: ui().subtleFill }" :testID="'ai-chip-' + tab.id">
+          <Icon symbol="doc.text" class="h-[11px] w-[11px]" :style="{ color: ui().muted }" />
+          <Text class="max-w-[130px] text-[11px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ titleOf(tab) }}</Text>
+          <Button :if="tab.id !== shownId()" symbol="xmark" variant="ghost" iconOnly class="text-[9px]" :style="{ color: ui().muted }" @click="detachAiTab(tab.id)" />
+        </View>
+        <Pressable class="flex-row gap-[3px] items-center px-[8px] py-[3px] rounded-full" :style="{ borderWidth: 1, borderColor: ui().border }" testID="ai-add-tab" @press="openAttachTabMenu()">
+          <Icon symbol="plus" class="h-[10px] w-[10px]" :style="{ color: ui().muted }" />
+          <Text class="text-[11px]" :style="{ color: ui().muted }">Tab</Text>
+        </Pressable>
+      </View>
+
+      <View class="gap-[6px] px-[12px] py-[8px]" :style="{ borderBottomWidth: 1, borderColor: ui().border }">
+        <View class="flex-row flex-wrap gap-[5px] items-center">
+          <Pressable :for="skill in allSkills()" :key="skill.id" class="flex-row gap-[4px] items-center px-[8px] py-[4px] rounded-[7px]" :style="{ backgroundColor: ui().subtleFill }" :testID="'ai-skill-' + skill.slug" @press="runSkill(skill)" @contextmenu="!skill.builtin ? removeCustomSkill(skill.id) : null">
+            <Icon :symbol="skill.symbol || 'sparkles'" class="h-[11px] w-[11px]" :style="{ color: ui().accent }" />
+            <Text class="font-medium text-[11px]" :style="{ color: ui().ink }">{{ '/' + skill.slug }}</Text>
+          </Pressable>
+          <Pressable class="flex-row gap-[3px] items-center px-[7px] py-[4px] rounded-[7px]" :style="{ borderWidth: 1, borderColor: ui().border }" testID="ai-toggle-skills" @press="aiSkillForm.set(!aiSkillForm())">
+            <Icon symbol="plus" class="h-[10px] w-[10px]" :style="{ color: ui().muted }" />
+            <Text class="text-[11px]" :style="{ color: ui().muted }">Skill</Text>
+          </Pressable>
+        </View>
+        <View :if="aiSkillForm()" class="gap-[6px] p-[8px] rounded-[8px]" :style="{ backgroundColor: ui().cardAlt }">
+          <TextInput class="px-[6px] h-[28px] text-[12px]" :value="newSkillName()" placeholder="Skill name (e.g. TLDR)" testID="ai-skill-name" @input="newSkillName.set(textOf($event))" />
+          <TextInput class="px-[6px] h-[28px] text-[12px]" :value="newSkillPrompt()" placeholder="Prompt instructions…" testID="ai-skill-prompt" @input="newSkillPrompt.set(textOf($event))" @submit="createCustomSkill()" />
+          <View class="flex-row gap-[6px] justify-end">
+            <Button title="Cancel" variant="ghost" @click="aiSkillForm.set(false)" />
+            <Button title="Save Skill" variant="primary" testID="ai-skill-save" @click="createCustomSkill()" />
+          </View>
+        </View>
+      </View>
+
+      <ScrollView class="flex-1 p-[12px]" auto-scroll-bottom>
+        <View :if="!aiMessages().length" class="gap-[8px] py-[28px] px-[12px] items-center">
+          <Icon symbol="sparkles" class="h-[22px] w-[22px]" :style="{ color: ui().accent }" />
+          <Text class="font-semibold text-[14px]" :style="{ color: ui().ink }">Chat with your tabs</Text>
+          <Text class="text-[12px] text-center" :style="{ color: ui().muted }">Ask anything about this page, type /summarize to run a Skill, or mention another open tab with @name.</Text>
+        </View>
+        <View class="gap-[10px]">
+          <View :for="msg in aiMessages()" :key="msg.id" class="gap-[4px] p-[10px] rounded-[10px]" :style="{ backgroundColor: msg.role === 'user' ? ui().accent : ui().cardAlt }">
+            <View class="flex-row items-center">
+              <Text class="flex-1 font-semibold text-[10px]" :style="{ color: msg.role === 'user' ? '#ffffffcc' : ui().muted }">{{ msg.role === 'user' ? (msg.skill ? 'You · ' + msg.skill : 'You') : 'Assistant' }}</Text>
+              <Button :if="msg.role === 'assistant'" symbol="doc.on.doc" variant="ghost" iconOnly tooltip="Copy Answer" class="text-[10px]" :style="{ color: ui().muted }" @click="craft.clipboard && craft.clipboard.setString(msg.text); showNotice('Copied reply')" />
+            </View>
+            <Text class="text-[13px]" :style="{ color: msg.role === 'user' ? '#ffffff' : ui().ink }">{{ msg.text }}</Text>
+          </View>
+          <Text :if="aiBusy()" class="px-[4px] text-[12px]" :style="{ color: ui().muted }">Thinking…</Text>
+        </View>
+      </ScrollView>
+
+      <View class="flex-row gap-[6px] items-center p-[10px]" :style="{ borderTopWidth: 1, borderColor: ui().border }">
+        <TextInput class="flex-1 px-[8px] h-[34px] text-[13px]" :value="aiInput()" placeholder="Ask about this page, /skill, or @tab…" testID="ai-input" @input="aiInput.set(textOf($event))" @submit="sendAiPrompt()" />
+        <Button symbol="arrow.up.circle.fill" variant="primary" iconOnly tooltip="Send" :disabled="aiBusy() || !aiInput().trim()" testID="ai-send" @click="sendAiPrompt()" />
+      </View>
     </View>
   </View>
 
-  <View :if="commanding()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center pt-[120px] bg-black/10" testID="command-backdrop">
-    <CommandBar :value="commandText()" :results="commandResults()" :highlighted="highlighted()" :accent="palette().foreground" @input="typeCommand($event)" @keydown="steer($event)" @submit="pick(highlighted())" @pick="pick($event)" />
-  </View>
+  <Pressable :if="commanding()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center pt-[120px] bg-black/15" testID="command-backdrop" @press="splitting = null; commanding.set(null)">
+    <CommandBar :value="commandText()" :results="commandResults()" :highlighted="highlighted()" :accent="ui().accent" :dark="ui().dark" @input="typeCommand($event)" @keydown="steer($event)" @submit="pick(highlighted())" @pick="pick($event)" />
+  </Pressable>
 
-  <View :if="finding()" class="absolute right-[20px] top-[16px] z-20 flex-row gap-[6px] items-center p-[6px] w-[340px] bg-white/95 rounded-[12px] shadow-xl" material="hud" testID="find-bar">
+  <View :if="finding()" class="absolute right-[20px] top-[16px] z-20 flex-row gap-[6px] items-center p-[6px] w-[340px] rounded-[12px] shadow-xl" material="hud" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }" testID="find-bar">
     <TextInput class="flex-1 px-[6px] h-[28px] text-[13px]" :bordered="false" :value="findText()" autofocus select-text-on-focus placeholder="Find on page" testID="find" @input="typeFind($event)" @submit="findNext(false)" />
-    <Text :if="findText() && !findFound()" class="text-[12px]" :style="{ color: '#c0392b' }">Not found</Text>
-    <Button symbol="chevron.up" variant="ghost" iconOnly testID="find-previous" @click="findNext(true)" />
-    <Button symbol="chevron.down" variant="ghost" iconOnly testID="find-next" @click="findNext(false)" />
-    <Button symbol="xmark" variant="ghost" iconOnly testID="close-find" @click="finding.set(false)" />
+    <Text :if="findText() && !findFound()" class="text-[12px]" :style="{ color: '#e5484d' }">Not found</Text>
+    <Button symbol="chevron.up" variant="ghost" iconOnly tooltip="Previous (⌘⇧G)" :style="{ color: ui().ink }" testID="find-previous" @click="findNext(true)" />
+    <Button symbol="chevron.down" variant="ghost" iconOnly tooltip="Next (⌘G)" :style="{ color: ui().ink }" testID="find-next" @click="findNext(false)" />
+    <Button symbol="xmark" variant="ghost" iconOnly tooltip="Close (Esc)" :style="{ color: ui().ink }" testID="close-find" @click="closeFind()" />
   </View>
 
   <View :if="permissionShown()" class="absolute left-[300px] right-[40px] top-[16px] z-30 items-center" testID="permission">
-    <View class="flex-row gap-[12px] items-center p-[14px] w-[460px] bg-white/95 rounded-[14px] shadow-2xl" material="hud">
-      <Icon :symbol="permissionShown().kind === 'microphone' ? 'mic.fill' : 'video.fill'" class="h-[20px] w-[20px]" :style="{ color: '#3b5bfd' }" />
-      <Text class="flex-1 text-[13px]" :style="{ color: '#1b1d3a' }">{{ permissionShown().origin + ' wants to use your ' + permissionWords(permissionShown().kind) + '.' }}</Text>
+    <View class="flex-row gap-[12px] items-center p-[14px] w-[460px] rounded-[14px] shadow-2xl" material="hud" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }">
+      <Icon :symbol="permissionShown().kind === 'microphone' ? 'mic.fill' : 'video.fill'" class="h-[20px] w-[20px]" :style="{ color: ui().accent }" />
+      <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }">{{ permissionShown().origin + ' wants to use your ' + permissionWords(permissionShown().kind) + '.' }}</Text>
       <Button title="Don't Allow" variant="secondary" testID="deny-permission" @click="answerPermission(false)" />
       <Button title="Allow" variant="primary" testID="allow-permission" @click="answerPermission(true)" />
     </View>
   </View>
 
-  <FloatingPanel :if="siteControls() && shownSite()" :width="300" :place="{ left: 14, top: 86 }" test-id="site-panel">
+  <FloatingPanel :if="siteControls() && shownSite()" :width="310" :place="{ left: 14, top: 86 }" :dark="ui().dark" test-id="site-panel">
     <View class="flex-row gap-[8px] items-center">
-      <Icon :symbol="shownPage() && shownPage().secure ? 'lock.fill' : 'lock.open'" class="h-[14px] w-[14px]" :style="{ color: '#3a3d5c' }" />
-      <Text class="flex-1 font-semibold text-[14px]" :style="{ color: '#1b1d3a' }" :numberOfLines="1">{{ shownSite().host }}</Text>
-      <Button symbol="link" variant="ghost" iconOnly testID="site-copy" @click="commands['copy-url']()" />
+      <Icon :symbol="shownPage() && shownPage().secure ? 'lock.fill' : 'lock.open'" class="h-[14px] w-[14px]" :style="{ color: ui().muted }" />
+      <Text class="flex-1 font-semibold text-[14px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ shownSite().host }}</Text>
+      <Button symbol="link" variant="ghost" iconOnly tooltip="Copy URL" :style="{ color: ui().muted }" testID="site-copy" @click="commands['copy-url']()" />
     </View>
-    <View class="h-[1px] bg-black/10"></View>
+    <View class="h-[1px]" :style="{ backgroundColor: ui().border }"></View>
     <View class="flex-row items-center">
       <View class="flex-1 gap-[2px]">
-        <Text class="text-[13px]" :style="{ color: '#1b1d3a' }">Block ads and trackers</Text>
-        <Text :if="shownSite().blocking && (blockedCounts()[shownId()] || 0) > 0" class="text-[11px]" :style="{ color: '#6b6e8f' }" testID="site-blocked-count">{{ blockedCounts()[shownId()] + (blockedCounts()[shownId()] === 1 ? ' ad hidden on this page' : ' ads hidden on this page') }}</Text>
+        <Text class="text-[13px]" :style="{ color: ui().ink }">Block ads and trackers</Text>
+        <Text :if="shownSite().blocking && (blockedCounts()[shownId()] || 0) > 0" class="text-[11px]" :style="{ color: ui().muted }" testID="site-blocked-count">{{ blockedCounts()[shownId()] + (blockedCounts()[shownId()] === 1 ? ' ad hidden on this page' : ' ads hidden on this page') }}</Text>
       </View>
       <Switch :value="shownSite().blocking" testID="site-blocking" @change="toggleBlocking()" />
     </View>
     <View class="flex-row gap-[6px] items-center">
-      <Text class="flex-1 text-[13px]" :style="{ color: '#1b1d3a' }">Zoom</Text>
+      <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }">Zoom</Text>
       <Button symbol="minus" variant="secondary" iconOnly testID="site-zoom-out" @click="zoomBy(-1)" />
-      <Text class="w-[48px] text-[13px] text-center" :style="{ color: '#1b1d3a' }">{{ Math.round(shownSite().zoom * 100) + '%' }}</Text>
+      <Text class="w-[48px] text-[13px] text-center" :style="{ color: ui().ink }">{{ Math.round(shownSite().zoom * 100) + '%' }}</Text>
       <Button symbol="plus" variant="secondary" iconOnly testID="site-zoom-in" @click="zoomBy(1)" />
     </View>
     <View :for="kind in ['camera', 'microphone']" :key="kind" class="flex-row items-center">
-      <Text class="flex-1 text-[13px]" :style="{ color: '#1b1d3a' }">{{ kind === 'camera' ? 'Camera' : 'Microphone' }}</Text>
+      <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }">{{ kind === 'camera' ? 'Camera' : 'Microphone' }}</Text>
       <Picker :value="shownSite()[kind]" :options="DEVICE_CHOICES" :testID="'site-' + kind" @change="setDevice(kind, $event.value || $event)" />
     </View>
-    <View class="h-[1px] bg-black/10"></View>
+    <View class="h-[1px]" :style="{ backgroundColor: ui().border }"></View>
+    <View class="flex-row gap-[6px]">
+      <Button :title="shownId() && readerTabs()[shownId()] ? 'Exit Reader' : 'Reader'" variant="secondary" class="flex-1" testID="site-reader" @click="siteControls.set(false); toggleReader(shownId())" />
+      <Button :title="shownPage()?.muted ? 'Unmute' : 'Mute'" variant="secondary" class="flex-1" testID="site-mute" @click="toggleMute(shownId())" />
+    </View>
+    <View class="flex-row gap-[6px]">
+      <Button title="Save PDF" variant="ghost" class="flex-1" testID="site-pdf" @click="siteControls.set(false); savePagePdf(shownId())" />
+      <Button :title="shownId() && mobileUaTabs()[shownId()] ? 'Desktop Site' : 'Mobile Site'" variant="ghost" class="flex-1" testID="site-mobile-ua" @click="siteControls.set(false); toggleMobileUa(shownId())" />
+    </View>
+    <View class="h-[1px]" :style="{ backgroundColor: ui().border }"></View>
     <Button title="Clear Cookies and Site Data" variant="ghost" testID="site-clear" @click="clearSiteData()" />
     <Button :title="shownBoost() ? 'Edit Boost' : 'Boost This Site'" variant="secondary" testID="site-boost" @click="openBoost()" />
   </FloatingPanel>
 
-  <FloatingPanel :if="boostEditor() && shownBoost()" :width="360" :place="{ right: 20, top: 20, bottom: 20 }" test-id="boost-editor">
+  <FloatingPanel :if="boostEditor() && shownBoost()" :width="360" :place="{ right: 20, top: 20, bottom: 20 }" :dark="ui().dark" test-id="boost-editor">
     <View class="flex-row gap-[8px] items-center">
-      <Icon symbol="paintbrush" class="h-[16px] w-[16px]" :style="{ color: '#3b5bfd' }" />
-      <Text class="flex-1 font-semibold text-[14px]" :style="{ color: '#1b1d3a' }" :numberOfLines="1">{{ shownBoost().name }}</Text>
+      <Icon symbol="paintbrush" class="h-[16px] w-[16px]" :style="{ color: ui().accent }" />
+      <Text class="flex-1 font-semibold text-[14px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ shownBoost().name }}</Text>
       <Switch :value="shownBoost().enabled" testID="boost-enabled" @change="editBoost('enabled', !shownBoost().enabled)" />
-      <Button symbol="xmark" variant="ghost" iconOnly testID="close-boost" @click="boostEditor.set(false)" />
+      <Button symbol="xmark" variant="ghost" iconOnly :style="{ color: ui().muted }" testID="close-boost" @click="boostEditor.set(false)" />
     </View>
     <Button :title="zapping() ? 'Done Zapping' : 'Zap Elements'" :variant="zapping() ? 'primary' : 'secondary'" testID="boost-zap" @click="toggleZap()" />
-    <Text class="text-[12px]" :style="{ color: '#6b6e8f' }">{{ zapping() ? 'Click anything on the page to hide it for good. Escape stops.' : shownBoost().zapped.length + ' zapped ' + (shownBoost().zapped.length === 1 ? 'element' : 'elements') }}</Text>
-    <Text class="font-semibold text-[12px]" :style="{ color: '#6b6e8f' }">CSS</Text>
+    <Text class="text-[12px]" :style="{ color: ui().muted }">{{ zapping() ? 'Click anything on the page to hide it for good. Escape stops.' : shownBoost().zapped.length + ' zapped ' + (shownBoost().zapped.length === 1 ? 'element' : 'elements') }}</Text>
+    <Text class="font-semibold text-[12px]" :style="{ color: ui().muted }">CSS</Text>
     <TextInput multiline class="flex-1 p-[8px] text-[12px]" :value="shownBoost().css" placeholder="body { font-family: Georgia }" testID="boost-css" @input="editBoost('css', textOf($event))" />
-    <Text class="font-semibold text-[12px]" :style="{ color: '#6b6e8f' }">JavaScript (runs from the next load)</Text>
+    <Text class="font-semibold text-[12px]" :style="{ color: ui().muted }">JavaScript (runs from the next load)</Text>
     <TextInput multiline class="p-[8px] h-[120px] text-[12px]" :value="shownBoost().js" placeholder="document.title = 'Boosted'" testID="boost-js" @input="editBoost('js', textOf($event))" />
     <View class="flex-row gap-[8px]">
       <Button :if="shownBoost().zapped.length" title="Bring Back Zapped" variant="ghost" testID="boost-unzap" @click="editBoost('zapped', [])" />
@@ -1058,62 +1501,62 @@ onMount(() => {
     </View>
   </FloatingPanel>
 
-  <View :if="peek()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center justify-center bg-black/25" testID="peek">
-    <View class="overflow-hidden h-[86%] w-[78%] bg-white rounded-[14px] shadow-2xl">
-      <View class="flex-row gap-[8px] items-center px-[12px] h-[36px] bg-[#f3f4f8]">
-        <Text class="flex-1 font-semibold text-[12px]" :style="{ color: '#3a3d5c' }" :numberOfLines="1">{{ displayTitle(peek().title, peek().url) + '  ·  ' + displayHost(peek().url) }}</Text>
+  <Pressable :if="peek()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center justify-center bg-black/30" testID="peek" @press="closePeek()">
+    <View class="overflow-hidden h-[86%] w-[78%] rounded-[14px] shadow-2xl" :style="{ backgroundColor: ui().card, borderWidth: 1, borderColor: ui().border }">
+      <View class="flex-row gap-[8px] items-center px-[12px] h-[38px]" :style="{ backgroundColor: ui().cardAlt, borderBottomWidth: 1, borderColor: ui().border }">
+        <Text class="flex-1 font-semibold text-[12px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ displayTitle(peek().title, peek().url) + '  ·  ' + displayHost(peek().url) }}</Text>
         <Button title="Open as Tab" variant="secondary" testID="peek-keep" @click="keepPeek()" />
-        <Button symbol="xmark" variant="ghost" iconOnly testID="peek-close" @click="closePeek()" />
+        <Button symbol="xmark" variant="ghost" iconOnly :style="{ color: ui().muted }" testID="peek-close" @click="closePeek()" />
       </View>
       <WebView :tab="peek().tab" class="flex-1" testID="peek-content" />
     </View>
-  </View>
+  </Pressable>
 
-  <FloatingPanel :if="downloadsOpen()" :width="300" :padding="10" :place="{ left: 14, bottom: 48 }" test-id="downloads-panel">
+  <FloatingPanel :if="downloadsOpen()" :width="300" :padding="10" :place="{ left: 14, bottom: 48 }" :dark="ui().dark" test-id="downloads-panel">
     <View class="flex-row items-center px-[4px]">
-      <Text class="flex-1 font-semibold text-[13px]" :style="{ color: '#1b1d3a' }">Downloads</Text>
+      <Text class="flex-1 font-semibold text-[13px]" :style="{ color: ui().ink }">Downloads</Text>
       <Button title="Show All" variant="ghost" testID="downloads-all" @click="showAllDownloads()" />
     </View>
-    <Text :if="!downloadList().length" class="py-[16px] text-[12px] text-center" :style="{ color: '#6b6e8f' }">Files you download show up here.</Text>
-    <Pressable :for="download in downloadList().slice(0, 6)" :key="download.id" class="gap-[4px] px-[6px] py-[6px] hover:bg-black/5 rounded-[8px]" :testID="'download-' + download.id" @press="download.state === 'finished' ? web.openDownload(download.path).catch(() => {}) : null">
+    <Text :if="!downloadList().length" class="py-[16px] text-[12px] text-center" :style="{ color: ui().muted }">Files you download show up here.</Text>
+    <Pressable :for="download in downloadList().slice(0, 6)" :key="download.id" class="gap-[4px] px-[6px] py-[6px] rounded-[8px]" :testID="'download-' + download.id" @press="download.state === 'finished' ? web.openDownload(download.path).catch(() => {}) : null">
       <View class="flex-row gap-[8px] items-center">
-        <Icon :symbol="download.state === 'failed' ? 'exclamationmark.circle' : 'doc'" class="h-[14px] w-[14px]" :style="{ color: '#3a3d5c' }" />
-        <Text class="flex-1 text-[13px]" :style="{ color: '#1b1d3a' }" :numberOfLines="1">{{ download.name || download.url }}</Text>
-        <Button :if="download.state === 'started'" symbol="xmark.circle" variant="ghost" iconOnly :testID="'cancel-' + download.id" @click="web.cancelDownload(download.id).catch(() => {})" />
-        <Button :if="download.state === 'finished'" symbol="magnifyingglass" variant="ghost" iconOnly :testID="'show-' + download.id" @click="web.revealDownload(download.path).catch(() => {})" />
+        <Icon :symbol="download.state === 'failed' ? 'exclamationmark.circle' : 'doc'" class="h-[14px] w-[14px]" :style="{ color: ui().muted }" />
+        <Text class="flex-1 text-[13px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ download.name || download.url }}</Text>
+        <Button :if="download.state === 'started'" symbol="xmark.circle" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'cancel-' + download.id" @click="web.cancelDownload(download.id).catch(() => {})" />
+        <Button :if="download.state === 'finished'" symbol="magnifyingglass" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'show-' + download.id" @click="web.revealDownload(download.path).catch(() => {})" />
       </View>
-      <View :if="download.state === 'started'" class="overflow-hidden h-[3px] bg-black/10 rounded-full">
+      <View :if="download.state === 'started'" class="overflow-hidden h-[3px] rounded-full" :style="{ backgroundColor: ui().subtleFill }">
         <View class="h-[3px] bg-[#3b5bfd]" :style="{ width: ((downloadFraction(download) ?? 0.1) * 100) + '%' }"></View>
       </View>
-      <Text class="text-[11px]" :style="{ color: '#6b6e8f' }">{{ downloadDetail(download) }}</Text>
+      <Text class="text-[11px]" :style="{ color: ui().muted }">{{ downloadDetail(download) }}</Text>
     </Pressable>
   </FloatingPanel>
 
   <View :if="onboarding()" class="absolute bottom-0 left-0 right-0 top-0 z-40 items-center justify-center bg-black/30" testID="onboarding">
-    <View class="overflow-hidden flex-row h-[520px] w-[860px] bg-white rounded-[22px] shadow-2xl">
+    <View class="overflow-hidden flex-row h-[520px] w-[860px] rounded-[22px] shadow-2xl" :style="{ backgroundColor: ui().card }">
       <View class="flex-1 gap-[16px] justify-center p-[44px]">
         <Text class="font-semibold text-[#3b5bfd] text-[13px]">{{ onboarding() === 'welcome' ? 'WELCOME' : onboarding() === 'import' ? 'BRING YOUR ARC' : onboarding() === 'theme' ? 'MAKE IT YOURS' : onboarding() === 'default' ? 'ONE MORE THING' : 'LET\'S SETTLE IN' }}</Text>
-        <Text class="font-bold text-[#14162e] text-[34px]">{{ onboarding() === 'welcome' ? 'A calmer way to browse.' : onboarding() === 'import' ? 'Your spaces, pinned tabs and history, right here.' : onboarding() === 'theme' ? 'Pick a colour for this space.' : onboarding() === 'default' ? 'Open your links here?' : 'A few keys worth knowing.' }}</Text>
+        <Text class="font-bold text-[34px]" :style="{ color: ui().ink }">{{ onboarding() === 'welcome' ? 'A calmer way to browse.' : onboarding() === 'import' ? 'Your spaces, pinned tabs and history, right here.' : onboarding() === 'theme' ? 'Pick a colour for this space.' : onboarding() === 'default' ? 'Open your links here?' : 'A few keys worth knowing.' }}</Text>
 
-        <Text :if="onboarding() === 'welcome'" class="text-[#4a4d6b] text-[15px]">{{ 'Your tabs live in the sidebar, sorted into spaces. Pin what you keep, and let Today tidy itself.' + (blocking() ? ' Ads and trackers are blocked from the start.' : '') }}</Text>
+        <Text :if="onboarding() === 'welcome'" class="text-[15px]" :style="{ color: ui().muted }">{{ 'Your tabs live in the sidebar, sorted into spaces. Pin what you keep, chat with pages via ⌘E, and let Today tidy itself.' + (blocking() ? ' Ads and trackers are blocked from the start.' : '') }}</Text>
 
         <View :if="onboarding() === 'import'" class="gap-[10px]">
-          <Text class="text-[#4a4d6b] text-[15px]">{{ !arcPreview() ? 'Looking for Arc…' : arcPreview().found ? 'Found in Arc: ' + importSummary(arcPreview().report, arcPreview().historyPages) + '. Arc\'s files are only read, never changed.' : 'Arc is not on this Mac, so there is nothing to bring over.' }}</Text>
+          <Text class="text-[15px]" :style="{ color: ui().muted }">{{ !arcPreview() ? 'Looking for Arc…' : arcPreview().found ? 'Found in Arc: ' + importSummary(arcPreview().report, arcPreview().historyPages) + '. Arc\'s files are only read, never changed.' : 'Arc is not on this Mac, so there is nothing to bring over.' }}</Text>
           <Text :if="imported()" class="font-semibold text-[#1f8a4c] text-[14px]">{{ imported() }}</Text>
-          <Text :if="arcPreview() && arcPreview().signIns && !signedIn()" class="text-[#4a4d6b] text-[14px]">{{ signInOffer(arcPreview().signIns) }}</Text>
+          <Text :if="arcPreview() && arcPreview().signIns && !signedIn()" class="text-[14px]" :style="{ color: ui().muted }">{{ signInOffer(arcPreview().signIns) }}</Text>
           <Text :if="signedIn()" class="font-semibold text-[#1f8a4c] text-[14px]" testID="onboarding-signed-in">{{ signedIn() }}</Text>
         </View>
 
         <View :if="onboarding() === 'theme'" class="flex-row flex-wrap gap-[10px]">
-          <Pressable :for="preset in THEME_PRESETS" :key="preset.id" class="items-center justify-center h-[44px] w-[44px] rounded-full" :style="{ gradientDirection: 'to-br', gradientFrom: preset.colors[0], gradientTo: preset.colors[1] || preset.colors[0], borderWidth: (space().theme.colors || []).join() === preset.colors.join() ? 3 : 0, borderColor: '#14162e' }" :testID="'theme-' + preset.id" @press="pickTheme(preset)"></Pressable>
+          <Pressable :for="preset in THEME_PRESETS" :key="preset.id" class="items-center justify-center h-[44px] w-[44px] rounded-full" :style="{ gradientDirection: 'to-br', gradientFrom: preset.colors[0], gradientTo: preset.colors[1] || preset.colors[0], borderWidth: (space().theme.colors || []).join() === preset.colors.join() ? 3 : 0, borderColor: ui().ink }" :testID="'theme-' + preset.id" @press="pickTheme(preset)"></Pressable>
         </View>
 
-        <Text :if="onboarding() === 'default'" class="text-[#4a4d6b] text-[15px]">Links from Mail, Messages and every other app open in a small window over what you are doing, and move into the browser with one click.</Text>
+        <Text :if="onboarding() === 'default'" class="text-[15px]" :style="{ color: ui().muted }">Links from Mail, Messages and every other app open in a small window over what you are doing, and move into the browser with one click.</Text>
 
         <View :if="onboarding() === 'done'" class="gap-[10px]">
           <View :for="tip in SETTLE_IN_TIPS" :key="tip.keys" class="flex-row gap-[12px] items-center">
-            <View class="items-center justify-center px-[8px] h-[26px] min-w-[52px] bg-[#eef0fb] rounded-[7px]"><Text class="font-semibold text-[#3b5bfd] text-[12px]">{{ tip.keys }}</Text></View>
-            <View class="flex-1"><Text class="font-semibold text-[#14162e] text-[13px]">{{ tip.title }}</Text><Text class="text-[#6b6e8f] text-[12px]">{{ tip.detail }}</Text></View>
+            <View class="items-center justify-center px-[8px] h-[26px] min-w-[52px] rounded-[7px]" :style="{ backgroundColor: ui().subtleFill }"><Text class="font-semibold text-[#3b5bfd] text-[12px]">{{ tip.keys }}</Text></View>
+            <View class="flex-1"><Text class="font-semibold text-[13px]" :style="{ color: ui().ink }">{{ tip.title }}</Text><Text class="text-[12px]" :style="{ color: ui().muted }">{{ tip.detail }}</Text></View>
           </View>
         </View>
 
@@ -1131,32 +1574,39 @@ onMount(() => {
     </View>
   </View>
 
-  <View :if="library()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center justify-center bg-black/15" testID="library-backdrop">
-    <View class="overflow-hidden gap-[10px] p-[14px] h-[560px] w-[720px] bg-white/95 rounded-[16px] shadow-2xl" material="hud" testID="library">
+  <Pressable :if="library()" class="absolute bottom-0 left-0 right-0 top-0 z-30 items-center justify-center bg-black/20" testID="library-backdrop" @press="library.set(null)">
+    <View class="overflow-hidden gap-[10px] p-[14px] h-[560px] w-[720px] rounded-[16px] shadow-2xl" material="hud" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }" testID="library">
       <View class="flex-row gap-[6px] items-center">
-        <Pressable :for="section in LIBRARY_SECTIONS" :key="section.id" class="justify-center px-[12px] h-[30px] rounded-[8px]" :style="library() === section.id ? { backgroundColor: '#3b5bfd' } : { backgroundColor: '#0000000d' }" :testID="'library-' + section.id" @press="openLibrary(section.id)">
-          <Text class="font-semibold text-[13px]" :style="{ color: library() === section.id ? '#ffffff' : '#1b1d3a' }">{{ section.title }}</Text>
+        <Pressable :for="section in LIBRARY_SECTIONS" :key="section.id" class="justify-center px-[12px] h-[30px] rounded-[8px]" :style="library() === section.id ? { backgroundColor: ui().accent } : { backgroundColor: ui().subtleFill }" :testID="'library-' + section.id" @press="openLibrary(section.id)">
+          <Text class="font-semibold text-[13px]" :style="{ color: library() === section.id ? '#ffffff' : ui().ink }">{{ section.title }}</Text>
         </Pressable>
         <View class="flex-1"></View>
         <Button :if="library() === 'downloads'" title="Clear" variant="ghost" testID="clear-downloads" @click="libraryClient.clearDownloads().then(() => openLibrary('downloads'))" />
-        <Button symbol="xmark" variant="ghost" iconOnly testID="close-library" @click="library.set(null)" />
+        <Button symbol="xmark" variant="ghost" iconOnly :style="{ color: ui().muted }" testID="close-library" @click="library.set(null)" />
       </View>
       <TextInput :if="library() === 'history'" class="px-[8px] h-[32px] text-[14px]" :value="libraryText()" autofocus placeholder="Search history" testID="library-search" @input="typeLibrary($event)" />
       <ScrollView class="flex-1">
-        <Text :if="!libraryGroups().length" class="py-[40px] text-[13px] text-center" :style="{ color: '#6b6e8f' }">{{ library() === 'archive' ? 'Tabs you close or clear stay here for 30 days.' : library() === 'history' ? 'Pages you visit show up here.' : 'Files you download show up here.' }}</Text>
+        <Text :if="!libraryGroups().length" class="py-[40px] text-[13px] text-center" :style="{ color: ui().muted }">{{ library() === 'archive' ? 'Tabs you close or clear stay here for 30 days.' : library() === 'history' ? 'Pages you visit show up here.' : 'Files you download show up here.' }}</Text>
         <View :for="group in libraryGroups()" :key="group.label" class="gap-[2px] pb-[10px]">
-          <Text class="px-[8px] py-[4px] font-semibold text-[11px]" :style="{ color: '#6b6e8f' }">{{ group.label }}</Text>
-          <Pressable :for="entry in group.entries" :key="entry.id || entry.url" class="flex-row gap-[10px] items-center px-[8px] h-[40px] hover:bg-black/5 rounded-[8px]" :testID="'entry-' + (entry.id || entry.url)" @press="openFromLibrary(entry)">
-            <Icon :symbol="library() === 'downloads' ? 'arrow.down.circle' : library() === 'archive' ? 'archivebox' : 'clock'" class="h-[16px] w-[16px]" :style="{ color: '#3a3d5c' }" />
+          <Text class="px-[8px] py-[4px] font-semibold text-[11px]" :style="{ color: ui().muted }">{{ group.label }}</Text>
+          <Pressable :for="entry in group.entries" :key="entry.id || entry.url" class="flex-row gap-[10px] items-center px-[8px] h-[40px] rounded-[8px]" :testID="'entry-' + (entry.id || entry.url)" @press="openFromLibrary(entry)">
+            <Icon :symbol="library() === 'downloads' ? 'arrow.down.circle' : library() === 'archive' ? 'archivebox' : 'clock'" class="h-[16px] w-[16px]" :style="{ color: ui().muted }" />
             <View class="flex-1">
-              <Text class="text-[13px]" :style="{ color: '#1b1d3a' }" :numberOfLines="1">{{ entryTitle(entry) }}</Text>
-              <Text class="text-[11px]" :style="{ color: '#6b6e8f' }" :numberOfLines="1">{{ entryDetail(entry) }}</Text>
+              <Text class="text-[13px]" :style="{ color: ui().ink }" :numberOfLines="1">{{ entryTitle(entry) }}</Text>
+              <Text class="text-[11px]" :style="{ color: ui().muted }" :numberOfLines="1">{{ entryDetail(entry) }}</Text>
             </View>
-            <Button :if="library() === 'downloads' && entry.path" symbol="magnifyingglass" variant="ghost" iconOnly :testID="'reveal-' + entry.id" @click="web.revealDownload(entry.path).catch(() => {})" />
-            <Button :if="library() === 'history'" symbol="trash" variant="ghost" iconOnly :testID="'forget-' + entry.url" @click="libraryClient.forgetPage(entry.url).then(() => visitedPages.set(visitedPages().filter(page => page.url !== entry.url)))" />
+            <Button :if="library() === 'downloads' && entry.path" symbol="magnifyingglass" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'reveal-' + entry.id" @click="web.revealDownload(entry.path).catch(() => {})" />
+            <Button :if="library() === 'history'" symbol="trash" variant="ghost" iconOnly :style="{ color: ui().muted }" :testID="'forget-' + entry.url" @click="libraryClient.forgetPage(entry.url).then(() => visitedPages.set(visitedPages().filter(page => page.url !== entry.url)))" />
           </Pressable>
         </View>
       </ScrollView>
+    </View>
+  </Pressable>
+
+  <View :if="notice()" class="absolute bottom-[20px] left-[240px] right-[20px] z-40 items-center" testID="toast-banner">
+    <View class="flex-row gap-[10px] items-center px-[14px] py-[8px] rounded-full shadow-xl" material="hud" :style="{ backgroundColor: ui().surface, borderWidth: 1, borderColor: ui().border }">
+      <Text class="font-medium text-[13px]" :style="{ color: ui().ink }">{{ notice().text }}</Text>
+      <Button :if="notice().canUndo" title="Undo" variant="secondary" testID="toast-undo" @click="runUndo()" />
     </View>
   </View>
 </View>

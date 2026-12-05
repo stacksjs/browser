@@ -9,20 +9,37 @@ const web = craft.web
 const pages = createPages(web)
 const tabId = 'little-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
 const started = (craft.route && craft.route.params && craft.route.params.url) || ''
-const page = state({ url: started, title: '', progress: 0, loading: Boolean(started), canGoBack: false })
-const typed = state('')
+const page = state({ url: started, title: '', progress: 0, loading: Boolean(started), canGoBack: false, canGoForward: false })
+const typed = state(started)
+const editingUrl = state(false)
+const copied = state(false)
 const opened = state(Boolean(started))
 const settings = readSettings(key => craft.storage.getSync(key))
 let handing = false
+let copyTimer = null
 
+function textOf(event) {
+  if (typeof event === 'string') return event
+  const value = event?.nativeEvent?.text ?? event?.text ?? event?.value
+  return typeof value === 'string' ? value : ''
+}
 function open(url) {
   opened.set(true)
+  editingUrl.set(false)
   page.set({ ...page(), url })
-  pages.show({ id: tabId, kind: 'tab', url, section: 'today', space: null, parent: null, order: 'a', createdAt: Date.now(), lastActiveAt: Date.now() }, 'default')
+  if (pages.has(tabId)) web.navigate(tabId, url)
+  else pages.show({ id: tabId, kind: 'tab', url, section: 'today', space: null, parent: null, order: 'a', createdAt: Date.now(), lastActiveAt: Date.now() }, 'default')
 }
 function submit() {
   const target = resolveInput(typed(), settings.searchEngine)
   if (target) open(target.url)
+}
+function copyUrl() {
+  if (!page().url || !craft.clipboard) return
+  craft.clipboard.setString(page().url)
+  copied.set(true)
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => copied.set(false), 1400)
 }
 
 /** The page moves to the main window as a Today tab; this window closes once that window has it. */
@@ -37,29 +54,44 @@ function openInBrowser() {
 onMount(() => {
   if (started) open(started)
   web.on('state', (event) => {
-    if (event.tab === tabId) page.set({ url: event.url || page().url, title: event.title || '', progress: event.progress || 0, loading: Boolean(event.loading), canGoBack: Boolean(event.canGoBack) })
+    if (event.tab === tabId) page.set({ url: event.url || page().url, title: event.title || '', progress: event.progress || 0, loading: Boolean(event.loading), canGoBack: Boolean(event.canGoBack), canGoForward: Boolean(event.canGoForward) })
   })
   craft.desktop.onMessage((message) => {
     if (message && message.type === 'adopted' && message.tab === tabId) craft.desktop.closeWindow()
   })
   craft.desktop.onCommand((id) => {
-    if (id === 'escape' || id === 'close-tab') craft.desktop.closeWindow()
+    if (id === 'escape') {
+      if (editingUrl()) return editingUrl.set(false)
+      return craft.desktop.closeWindow()
+    }
+    if (id === 'close-tab') craft.desktop.closeWindow()
+    if (id === 'open-location') {
+      typed.set(page().url || '')
+      editingUrl.set(true)
+    }
+    if (id === 'back') web.back(tabId)
+    if (id === 'forward') web.forward(tabId)
     if (id === 'reload') web.reload(tabId)
-    if (id === 'copy-url' && page().url) craft.clipboard && craft.clipboard.setString(page().url)
+    if (id === 'copy-url') copyUrl()
   })
 })
 </script>
 
 <View class="flex-1 bg-[#eef0f6] dark:bg-[#1f2026]">
-  <View class="flex-row gap-[6px] items-center pl-[78px] pr-[8px] h-[38px]">
-    <Button symbol="arrow.left" variant="toolbar" iconOnly :disabled="!page().canGoBack" testID="little-back" @click="web.back(tabId)" />
-    <Text class="flex-1 font-semibold text-[#3a3d5c] text-[12px] dark:text-[#d7d9ea]" :numberOfLines="1">{{ opened() ? displayTitle(page().title, page().url) + '  ·  ' + displayHost(page().url) : 'Little Window' }}</Text>
-    <Button symbol="link" variant="toolbar" iconOnly testID="little-copy" @click="craft.clipboard && craft.clipboard.setString(page().url)" />
+  <View class="flex-row gap-[4px] items-center pl-[78px] pr-[8px] h-[38px]">
+    <Button symbol="arrow.left" variant="toolbar" iconOnly tooltip="Back (⌘[)" :disabled="!page().canGoBack" testID="little-back" @click="web.back(tabId)" />
+    <Button symbol="arrow.right" variant="toolbar" iconOnly tooltip="Forward (⌘])" :disabled="!page().canGoForward" testID="little-forward" @click="web.forward(tabId)" />
+    <Button :symbol="page().loading ? 'xmark' : 'arrow.clockwise'" variant="toolbar" iconOnly :tooltip="page().loading ? 'Stop' : 'Reload (⌘R)'" :disabled="!opened()" testID="little-reload" @click="page().loading ? web.stop(tabId) : web.reload(tabId)" />
+    <Pressable :if="!editingUrl()" class="flex-1 justify-center px-[8px] h-[26px] rounded-[7px]" testID="little-title" @press="typed.set(page().url || ''); editingUrl.set(true)">
+      <Text class="font-semibold text-[#3a3d5c] text-[12px] dark:text-[#d7d9ea]" :numberOfLines="1">{{ opened() ? displayTitle(page().title, page().url) + '  ·  ' + displayHost(page().url) : 'Little Window' }}</Text>
+    </Pressable>
+    <TextInput :if="editingUrl()" class="flex-1 px-[8px] h-[26px] text-[12px]" :value="typed()" autofocus select-text-on-focus placeholder="Search or enter address" testID="little-inline-address" @input="typed.set(textOf($event))" @submit="submit()" @blur="editingUrl.set(false)" />
+    <Button :symbol="copied() ? 'checkmark' : 'link'" variant="toolbar" iconOnly tooltip="Copy URL (⌘⇧C)" testID="little-copy" @click="copyUrl()" />
     <Button title="Open in Browser" variant="secondary" :disabled="!opened()" testID="little-open" @click="openInBrowser()" />
   </View>
-  <View class="overflow-hidden flex-1 mb-[6px] mx-[6px] bg-white rounded-[10px] shadow-md">
+  <View class="overflow-hidden flex-1 mb-[6px] mx-[6px] bg-white dark:bg-[#1d1e24] rounded-[10px] shadow-md">
     <View :if="!opened()" class="flex-1 items-center justify-center p-[24px]">
-      <TextInput class="px-[10px] h-[36px] w-[420px] text-[15px]" :value="typed()" autofocus placeholder="Search or enter address" testID="little-address" @input="typed.set(typeof $event === 'string' ? $event : ($event.nativeEvent && $event.nativeEvent.text) || $event.text || '')" @submit="submit()" />
+      <TextInput class="px-[10px] h-[36px] w-[420px] text-[15px]" :value="typed()" autofocus placeholder="Search or enter address" testID="little-address" @input="typed.set(textOf($event))" @submit="submit()" />
     </View>
     <WebView :if="opened()" :tab="tabId" class="flex-1" testID="little-content" />
     <View :if="page().loading && page().progress > 0" class="absolute left-0 top-0 h-[2px] bg-[#3b5bfd]" :style="{ width: (Math.max(0.08, page().progress) * 100) + '%' }"></View>

@@ -1,17 +1,35 @@
 <script client>
-import { ARCHIVE_CHOICES, ENGINE_CHOICES, readSettings, writeSettings } from '../functions/browser/settings'
+import { AI_PROVIDER_CHOICES, ARCHIVE_CHOICES, DEFAULT_AI_MODELS, ENGINE_CHOICES, readSettings, writeSettings } from '../functions/browser/settings'
+import { createImportClient, importSummary } from '../functions/browser/onboarding'
 
 // The browser's settings. Written to craft.storage, then posted so the open
 // windows pick them up at once.
 const settings = state(readSettings(key => craft.storage.getSync(key)))
 const isDefault = state(null)
 const cleared = state('')
+const importClient = createImportClient({ base: craft.app.url || '' })
+const importStatus = state('')
+const importing = state(false)
 
-function change(field, value) {
-  const next = { ...settings(), [field]: value }
+function textOf(event) {
+  if (typeof event === 'string') return event
+  const value = event?.nativeEvent?.text ?? event?.text ?? event?.value
+  return typeof value === 'string' ? value : ''
+}
+function save(next) {
   settings.set(next)
   writeSettings((key, data) => craft.storage.setSync(key, data), next)
   craft.desktop.post({ type: 'settings' })
+}
+function change(field, value) {
+  save({ ...settings(), [field]: value })
+}
+function changeAi(field, value) {
+  const current = settings().ai
+  const nextAi = field === 'provider'
+    ? { ...current, provider: value, model: DEFAULT_AI_MODELS[value] || current.model }
+    : { ...current, [field]: value }
+  save({ ...settings(), ai: nextAi })
 }
 function pick(event) { return event && typeof event === 'object' && 'value' in event ? event.value : event }
 
@@ -21,6 +39,13 @@ async function makeDefault() {
 async function clearHistory() {
   await fetch((craft.app.url || '') + '/api/history', { method: 'DELETE' }).catch(() => null)
   cleared.set('History cleared.')
+}
+async function runArcImport() {
+  importing.set(true)
+  const result = await importClient.run()
+  importing.set(false)
+  if (!result) return importStatus.set('Arc could not be found or read on this Mac.')
+  importStatus.set('Imported ' + importSummary(result.report || undefined, result.historyImported) + '. Restart or open a window to see updates.')
 }
 
 onMount(async () => {
@@ -34,7 +59,7 @@ onMount(async () => {
     <Text class="font-bold text-[#1b1d3a] text-[22px] dark:text-[#eef0ff]">Settings</Text>
 
     <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
-      <Text class="font-semibold text-[#6b6e8f] text-[13px]">Browsing</Text>
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Browsing</Text>
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Search engine</Text>
         <Picker :value="settings().searchEngine" :options="ENGINE_CHOICES" testID="setting-engine" @change="change('searchEngine', pick($event))" />
@@ -47,10 +72,39 @@ onMount(async () => {
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Open links from other apps in a small window</Text>
         <Switch :value="settings().littleWindowForLinks" testID="setting-little" @change="change('littleWindowForLinks', !settings().littleWindowForLinks)" />
       </View>
+      <View class="flex-row items-center">
+        <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Open external links from Pinned & Favorites in Peek</Text>
+        <Switch :value="settings().peekLinks" testID="setting-peek" @change="change('peekLinks', !settings().peekLinks)" />
+      </View>
+      <View class="flex-row items-center">
+        <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Show link destination preview on hover</Text>
+        <Switch :value="settings().linkPreview" testID="setting-link-preview" @change="change('linkPreview', !settings().linkPreview)" />
+      </View>
     </View>
 
     <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
-      <Text class="font-semibold text-[#6b6e8f] text-[13px]">Privacy</Text>
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">AI Assistant (⌘E)</Text>
+      <View class="flex-row items-center">
+        <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Provider</Text>
+        <Picker :value="settings().ai.provider" :options="AI_PROVIDER_CHOICES" testID="setting-ai-provider" @change="changeAi('provider', pick($event))" />
+      </View>
+      <View :if="settings().ai.provider !== 'local'" class="gap-[6px]">
+        <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">Model</Text>
+        <TextInput class="px-[8px] h-[32px] text-[13px]" :value="settings().ai.model" :placeholder="DEFAULT_AI_MODELS[settings().ai.provider]" testID="setting-ai-model" @input="changeAi('model', textOf($event))" />
+      </View>
+      <View :if="settings().ai.provider === 'openai' || settings().ai.provider === 'anthropic'" class="gap-[6px]">
+        <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">API Key (stored locally on this Mac)</Text>
+        <TextInput class="px-[8px] h-[32px] text-[13px]" :value="settings().ai.apiKey" secureTextEntry placeholder="sk-…" testID="setting-ai-key" @input="changeAi('apiKey', textOf($event))" />
+      </View>
+      <View :if="settings().ai.provider !== 'local'" class="gap-[6px]">
+        <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">Endpoint URL (optional)</Text>
+        <TextInput class="px-[8px] h-[32px] text-[13px]" :value="settings().ai.baseUrl" :placeholder="settings().ai.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'Default API endpoint'" testID="setting-ai-base" @input="changeAi('baseUrl', textOf($event))" />
+      </View>
+      <Text class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">{{ settings().ai.provider === 'local' ? 'Built-in Offline mode extracts key points, outlines, and tab comparisons locally without any API key.' : 'Page text and @mentioned tabs are sent only when you ask a question.' }}</Text>
+    </View>
+
+    <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Privacy</Text>
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">Block ads and trackers (very-good-adblock)</Text>
         <Switch :value="settings().blocking" testID="setting-blocking" @change="change('blocking', !settings().blocking)" />
@@ -61,15 +115,19 @@ onMount(async () => {
       </View>
       <View class="flex-row gap-[10px] items-center">
         <Button title="Clear History" variant="secondary" testID="setting-clear-history" @click="clearHistory()" />
-        <Text :if="cleared()" class="text-[#6b6e8f] text-[12px]">{{ cleared() }}</Text>
+        <Text :if="cleared()" class="text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">{{ cleared() }}</Text>
       </View>
     </View>
 
     <View class="gap-[12px] p-[16px] bg-white dark:bg-[#2a2b33] rounded-[12px]">
-      <Text class="font-semibold text-[#6b6e8f] text-[13px]">Default browser</Text>
+      <Text class="font-semibold text-[#6b6e8f] text-[13px] dark:text-[#9ca0ba]">Import & Default Browser</Text>
       <View class="flex-row items-center">
         <Text class="flex-1 text-[#1b1d3a] text-[14px] dark:text-[#eef0ff]">{{ isDefault() ? 'Browser opens your links.' : 'Another browser opens your links.' }}</Text>
         <Button :if="isDefault() === false" title="Make Default" variant="primary" testID="setting-default" @click="makeDefault()" />
+      </View>
+      <View class="flex-row gap-[10px] items-center">
+        <Button :title="importing() ? 'Importing…' : 'Import from Arc'" variant="secondary" :disabled="importing()" testID="setting-import-arc" @click="runArcImport()" />
+        <Text :if="importStatus()" class="flex-1 text-[#6b6e8f] text-[12px] dark:text-[#9ca0ba]">{{ importStatus() }}</Text>
       </View>
     </View>
   </View>
